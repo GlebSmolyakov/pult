@@ -38,6 +38,8 @@ func makeStore() throws -> ClipStore {
 
 MainActor.assumeIsolated {
     let tests: [(String, () throws -> Void)] = [
+        ("screenshots", screenshotChecks),
+        ("layout", layoutChecks), ("layout selection", layoutSelectionChecks), ("layout queue", layoutQueueChecks),
         ("round5 secret representations", round5SecretRepresentations), ("round5 secret duplicate", round5SecretDuplicate),
         ("round4 deletion paths", round4DeletionPaths), ("round4 busy deletion", round4BusyDeletion), ("round4 guards", round4Guards), ("round4 snapshots", round4Snapshots), ("round4 duplicates", round4Duplicates), ("round4 physical deletion", round4PhysicalDeletion),
         ("history panel", historyPanelChecks),
@@ -50,7 +52,7 @@ MainActor.assumeIsolated {
         ("selection", representationSelection), ("files", filePathsAndPrimaryLimit),
         ("upsert", upsertAndOrdering), ("representations", representationsAndCascade),
         ("prune", pruningAndClearing), ("sql", sqlTextAndUnicode),
-        ("filter", filteringAndSorting), ("settings", settingsDefaultsAndNotification),
+        ("filter", filteringAndSorting), ("settings", settingsDefaultsAndNotification), ("hotkey conflicts", hotkeyConflictChecks),
         ("pin shortcut", pinShortcutChecks), ("secrets", secretPatterns), ("encryption", encryptionChecks),
         ("paste protection", pasteProtection), ("budget", historyBudget),
         ("expiry", secretExpiry), ("bounded reading", boundedReading),

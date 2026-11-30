@@ -245,7 +245,7 @@ private struct PasteRequest: Sendable {
             for snippet in model.snippets {
                 guard let combo = snippet.hotkey else { continue }
                 let id = "clipboard.snippet.\(snippet.id)"
-                let conflict = snippetHotkeyConflicts(combo, excluding: snippet.id, snippets: model.snippets, historyHotkey: settings.clipboardHotkey)
+                let conflict = snippetHotkeyConflicts(combo, excluding: snippet.id, snippets: model.snippets, historyHotkey: settings.clipboardHotkey) || settings.hotkeyOwner(of: combo, excluding: "") != nil
                 if conflict || !HotkeyCenter.shared.register(id: id, combo: combo, handler: { [weak self] in
                     guard let self else { return }
                     self.pasteSnippet(snippet, expectedPID: NSWorkspace.shared.frontmostApplication?.processIdentifier)

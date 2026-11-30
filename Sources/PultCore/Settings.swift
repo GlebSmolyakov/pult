@@ -20,6 +20,8 @@ public final class PultSettings: ObservableObject {
             "maxClipMegabytes": 20,
             "maxHistoryMegabytes": 1024,
             "excludedBundleIDs": ["com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "org.keepassxc.keepassxc", "com.apple.keychainaccess", "com.apple.Passwords"],
+            "layoutAutoSwitch": true,
+            "layoutExcludedBundleIDs": ["com.apple.Terminal", "com.googlecode.iterm2", "com.jetbrains.PhpStorm", "com.microsoft.VSCode", "com.jetbrains.intellij.ce"],
             "recordingPaused": false
         ])
     }
@@ -38,8 +40,43 @@ public final class PultSettings: ObservableObject {
             return standard
         }
         set {
-            guard newValue != clipboardHotkey, let data = try? JSONEncoder().encode(newValue) else { return }
+            guard newValue != clipboardHotkey, hotkeyOwner(of: newValue, excluding: "clipboardHotkey") == nil, let data = try? JSONEncoder().encode(newValue) else { return }
             set(data, key: "clipboardHotkey")
+        }
+    }
+
+    public func hotkeyOwner(of combo: KeyCombo, excluding key: String) -> String? {
+        let owners: [(String, String, KeyCombo)] = [("clipboardHotkey", "Окно истории", clipboardHotkey), ("screenshotHotkey", "Снимок области", screenshotHotkey), ("layoutCaseHotkey", "Смена регистра", layoutCaseHotkey)]
+        return owners.first { $0.0 != key && $0.2 == combo }?.1
+    }
+
+    public var screenshotHotkey: KeyCombo {
+        get {
+            if let data = defaults.data(forKey: "screenshotHotkey"), let combo = try? JSONDecoder().decode(KeyCombo.self, from: data) { return combo }
+            return KeyCombo(keyCode: UInt32(kVK_ANSI_6), carbonModifiers: UInt32(shiftKey | cmdKey))
+        }
+        set {
+            guard newValue != screenshotHotkey, hotkeyOwner(of: newValue, excluding: "screenshotHotkey") == nil, let data = try? JSONEncoder().encode(newValue) else { return }
+            set(data, key: "screenshotHotkey")
+        }
+    }
+
+    public var layoutAutoSwitch: Bool {
+        get { defaults.bool(forKey: "layoutAutoSwitch") }
+        set { set(newValue, key: "layoutAutoSwitch") }
+    }
+    public var layoutExcludedBundleIDs: [String] {
+        get { defaults.stringArray(forKey: "layoutExcludedBundleIDs") ?? [] }
+        set { set(Array(Set(newValue)).sorted(), key: "layoutExcludedBundleIDs") }
+    }
+    public var layoutCaseHotkey: KeyCombo {
+        get {
+            if let data = defaults.data(forKey: "layoutCaseHotkey"), let combo = try? JSONDecoder().decode(KeyCombo.self, from: data) { return combo }
+            return KeyCombo(keyCode: UInt32(kVK_ANSI_Z), carbonModifiers: UInt32(controlKey | optionKey))
+        }
+        set {
+            guard newValue != layoutCaseHotkey, hotkeyOwner(of: newValue, excluding: "layoutCaseHotkey") == nil, let data = try? JSONEncoder().encode(newValue) else { return }
+            set(data, key: "layoutCaseHotkey")
         }
     }
 

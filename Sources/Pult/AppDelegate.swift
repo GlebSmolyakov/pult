@@ -2,6 +2,8 @@ import AppKit
 import ServiceManagement
 import PultCore
 import ClipboardModule
+import ScreenshotModule
+import LayoutModule
 import Carbon.HIToolbox
 import os
 
@@ -11,7 +13,13 @@ import os
     private var stateItem: NSMenuItem?
     private var hotkeyStateItem: NSMenuItem?
     private var statusItem: NSStatusItem?
+    private var layout: LayoutModule?
+    private var layoutItem: NSMenuItem?
+    private var layoutStateItem: NSMenuItem?
     private var clipboard: ClipboardModule?
+    private var screenshots: ScreenshotModule?
+    private var screenshotItem: NSMenuItem?
+    private var screenshotStateItem: NSMenuItem?
     private let settings: PultSettings
     private var settingsWindow: NSWindow?
     private var settingsObserver: NSObjectProtocol?
@@ -53,6 +61,15 @@ import os
         }
         buildMenu()
         registerHotkey()
+        let screenshots = ScreenshotModule(settings: settings)
+        self.screenshots = screenshots
+        screenshots.onStatusChange = { [weak self] in self?.updateMenu() }
+        screenshots.start()
+        let layout = LayoutModule(settings: settings)
+        self.layout = layout
+        layout.onStatusChange = { [weak self] in self?.updateMenu() }
+        layout.start()
+        updateMenu()
         settingsObserver = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] notification in
             let key = notification.userInfo?["key"] as? String
             MainActor.assumeIsolated {
@@ -63,6 +80,8 @@ import os
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        screenshots?.stop()
+        layout?.stop()
         HotkeyCenter.shared.unregister(id: "clipboard.history")
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
@@ -84,6 +103,10 @@ import os
         hotkeyState.isEnabled = false
         menu.addItem(hotkeyState)
         hotkeyStateItem = hotkeyState
+        let shotState = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        shotState.isEnabled = false
+        menu.addItem(shotState)
+        screenshotStateItem = shotState
         populateCommands(menu)
         item.menu = menu
         statusItem = item
@@ -95,11 +118,19 @@ import os
         populateCommands(menu)
         historyItem?.keyEquivalent = settings.clipboardHotkey.menuKeyEquivalent
         historyItem?.keyEquivalentModifierMask = settings.clipboardHotkey.menuModifierFlags
+        screenshotItem?.keyEquivalent = settings.screenshotHotkey.menuKeyEquivalent
+        screenshotItem?.keyEquivalentModifierMask = settings.screenshotHotkey.menuModifierFlags
         return menu
     }
 
     private func populateCommands(_ menu: NSMenu) {
+        layoutItem = add("Автопереключение раскладки", action: #selector(toggleLayout), to: menu)
+        let layoutState = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        layoutState.isEnabled = false
+        menu.addItem(layoutState)
+        layoutStateItem = layoutState
         historyItem = add("История буфера", action: #selector(showHistory), to: menu)
+        screenshotItem = add("Снимок области", action: #selector(showScreenshot), to: menu)
         pauseItem = add("Пауза записи", action: #selector(togglePause), to: menu)
         add("Очистить историю…", action: #selector(clearHistory), to: menu)
         add("Настройки…", action: #selector(showSettings), to: menu)
@@ -118,6 +149,13 @@ import os
     func menuWillOpen(_ menu: NSMenu) { updateMenu() }
 
     private func updateMenu() {
+        screenshotItem?.keyEquivalent = settings.screenshotHotkey.menuKeyEquivalent
+        screenshotItem?.keyEquivalentModifierMask = settings.screenshotHotkey.menuModifierFlags
+        screenshotStateItem?.title = screenshots?.status ?? ""
+        screenshotStateItem?.isHidden = screenshots?.status == nil
+        layoutItem?.state = settings.layoutAutoSwitch ? .on : .off
+        layoutStateItem?.title = layout?.status ?? ""
+        layoutStateItem?.isHidden = layout?.status == nil
         let failure = recordingFailure ?? (clipboard?.recordingStopped == true ? "Буфер: запись остановлена — ошибка базы" : nil)
         stateItem?.title = failure ?? ""
         stateItem?.isHidden = failure == nil
@@ -149,7 +187,9 @@ import os
         }
     }
 
+    @objc private func showScreenshot() { screenshots?.captureArea() }
     @objc private func showHistory() { clipboard?.showHistory() }
+    @objc private func toggleLayout() { settings.layoutAutoSwitch.toggle(); updateMenu() }
     @objc private func togglePause() { clipboard?.togglePause(); updateMenu() }
 
     @objc private func clearHistory() {

@@ -37,3 +37,25 @@ private final class NotificationCount: @unchecked Sendable {
     var value: Int { lock.lock(); defer { lock.unlock() }; return count }
     func increment() { lock.lock(); defer { lock.unlock() }; count += 1 }
 }
+
+func hotkeyConflictChecks() throws {
+    let suite = "local.pult.tests.\(UUID().uuidString)"
+    let defaults = try require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = PultSettings(defaults: defaults)
+    let history = settings.clipboardHotkey
+    let screenshot = settings.screenshotHotkey
+    let layoutCase = settings.layoutCaseHotkey
+    check(settings.hotkeyOwner(of: history, excluding: "") == "Окно истории")
+    check(settings.hotkeyOwner(of: history, excluding: "clipboardHotkey") == nil)
+    settings.screenshotHotkey = history
+    check(settings.screenshotHotkey == screenshot)
+    settings.layoutCaseHotkey = screenshot
+    check(settings.layoutCaseHotkey == layoutCase)
+    settings.clipboardHotkey = layoutCase
+    check(settings.clipboardHotkey == history)
+    let free = KeyCombo(keyCode: UInt32(kVK_ANSI_7), carbonModifiers: UInt32(shiftKey | cmdKey))
+    settings.screenshotHotkey = free
+    check(settings.screenshotHotkey == free)
+    check(settings.hotkeyOwner(of: free, excluding: "") == "Снимок области")
+}

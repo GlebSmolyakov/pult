@@ -57,12 +57,11 @@ import os
         guard !pending else { return }
         let pasteboard = NSPasteboard.general
         let count = pasteboard.changeCount
-        let changed = count != changeCount
-        changeCount = count
+        let changed = QuietPasteboard.shared.consumeChange(count, previous: &changeCount)
         let due = Date().timeIntervalSince(lastPrune) >= 1
         guard changed || due else { return }
         let source = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        let items = changed && !settings.recordingPaused ? pasteboard.pasteboardItems ?? [] : []
+        let items = changed && !settings.recordingPaused && !QuietPasteboard.shared.shouldSkip(count) ? pasteboard.pasteboardItems ?? [] : []
         let types = items.map { $0.types.map(\.rawValue) }
         let skip = skipReason(types: Set(types.flatMap { $0 } + (pasteboard.types ?? []).map(\.rawValue)), sourceBundleID: source, excluded: Set(settings.excludedBundleIDs))
         let sourceSkip = copySourceSkipReason(current: source, previous: previousSource, switchedAt: switchedAt, now: ProcessInfo.processInfo.systemUptime, excluded: Set(settings.excludedBundleIDs))
@@ -76,12 +75,12 @@ import os
         lastPrune = Date()
         model.workQueue.async { [weak self, weak model] in
             do {
-                if canRead, pasteboard.changeCount == count {
+                if canRead, pasteboard.changeCount == count, !QuietPasteboard.shared.shouldSkip(count) {
                     do {
                         let snapshot = try readSnapshot(types: types, sourceBundleID: source, maxBytes: maxBytes) { index, type in
                             items[index].data(forType: NSPasteboard.PasteboardType(type))
                         }
-                        if pasteboard.changeCount == count, let clip = classify(snapshot) {
+                        if pasteboard.changeCount == count, !QuietPasteboard.shared.shouldSkip(count), let clip = classify(snapshot) {
                             try store.upsert(clip, source: source)
                         }
                     } catch let reason as SkipReason {

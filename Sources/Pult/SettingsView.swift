@@ -183,6 +183,14 @@ import Carbon.HIToolbox
         snippets.view = snippetSettings
         tabs.addTabViewItem(general)
         tabs.addTabViewItem(snippets)
+        let screenshots = NSTabViewItem(identifier: "screenshots")
+        screenshots.label = "Снимки"
+        screenshots.view = ScreenshotSettingsView(settings: settings)
+        tabs.addTabViewItem(screenshots)
+        let layout = NSTabViewItem(identifier: "layout")
+        layout.label = "Раскладка"
+        layout.view = LayoutSettingsView(settings: settings)
+        tabs.addTabViewItem(layout)
         tabs.translatesAutoresizingMaskIntoConstraints = false
         addSubview(tabs)
         NSLayoutConstraint.activate([tabs.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), tabs.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12), tabs.topAnchor.constraint(equalTo: topAnchor, constant: 12), tabs.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12)])
@@ -362,4 +370,89 @@ import Carbon.HIToolbox
         recorder.combo = snippet.hotkey
         errorLabel.stringValue = clipboard?.snippetHotkeyErrors[snippet.id] ?? ""
     }
+}
+
+@MainActor private final class ScreenshotSettingsView: NSView {
+    init(settings: PultSettings) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 560, height: 460))
+        let recorder = RecorderButton()
+        recorder.combo = settings.screenshotHotkey
+        recorder.onRecorded = { [weak recorder] combo in settings.screenshotHotkey = combo; if settings.screenshotHotkey != combo { NSSound.beep() }; recorder?.combo = settings.screenshotHotkey }
+        recorder.bezelStyle = .rounded
+        recorder.target = recorder
+        recorder.action = #selector(RecorderButton.beginRecording)
+        let grid = NSGridView(views: [[NSTextField(labelWithString: "Снимок области"), recorder]])
+        grid.frame = NSRect(x: 22, y: 380, width: 490, height: 40)
+        addSubview(grid)
+        let help = NSTextField(wrappingLabelWithString: "Выделите область и добавьте пометки. Готово, Esc, ↩ или щелчок вне области копируют PNG. ⌃S сохраняет в ~/Screenshots и копирует. Требуется разрешение «Запись экрана». При установке выключите системное ⇧⌘6.")
+        help.frame = NSRect(x: 22, y: 260, width: 510, height: 100)
+        addSubview(help)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+@MainActor private final class LayoutSettingsView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    private let settings: PultSettings
+    private let table = NSTableView()
+    private let automatic = NSButton(checkboxWithTitle: "Автопереключение раскладки", target: nil, action: nil)
+    private var observer: NSObjectProtocol?
+    init(settings: PultSettings) {
+        self.settings = settings
+        super.init(frame: .zero)
+        automatic.state = settings.layoutAutoSwitch ? .on : .off
+        automatic.target = self
+        automatic.action = #selector(toggleAuto)
+        let recorder = RecorderButton()
+        recorder.combo = settings.layoutCaseHotkey
+        recorder.bezelStyle = .rounded
+        recorder.target = recorder
+        recorder.action = #selector(RecorderButton.beginRecording)
+        recorder.onRecorded = { [weak recorder] combo in settings.layoutCaseHotkey = combo; if settings.layoutCaseHotkey != combo { NSSound.beep() }; recorder?.combo = settings.layoutCaseHotkey }
+        let shortcuts = NSGridView(views: [
+            [NSTextField(labelWithString: "Отмена / конвертация слова или выделения"), NSTextField(labelWithString: "⌥")],
+            [NSTextField(labelWithString: "Сменить регистр выделенного"), recorder]
+        ])
+        table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("layout.bundle")))
+        table.headerView = nil
+        table.delegate = self
+        table.dataSource = self
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        scroll.heightAnchor.constraint(equalToConstant: 180).isActive = true
+        let buttons = NSStackView(views: [NSButton(title: "+", target: self, action: #selector(addApp(_:))), NSButton(title: "−", target: self, action: #selector(removeApp))])
+        let stack = NSStackView(views: [automatic, shortcuts, NSTextField(labelWithString: "Без автоматики (ручные сочетания работают)"), scroll, buttons])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 16
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20), stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20), stack.topAnchor.constraint(equalTo: topAnchor, constant: 20), scroll.widthAnchor.constraint(equalTo: stack.widthAnchor)])
+        observer = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { guard let self else { return }; self.automatic.state = self.settings.layoutAutoSwitch ? .on : .off; self.table.reloadData() }
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    @objc private func toggleAuto() { settings.layoutAutoSwitch = automatic.state == .on }
+    @objc private func addApp(_ sender: NSButton) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for bundle in Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)).sorted() {
+            let item = NSMenuItem(title: bundle, action: #selector(selectApp(_:)), keyEquivalent: "")
+            item.target = self
+            item.isEnabled = !settings.layoutExcludedBundleIDs.contains(bundle)
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)
+    }
+    @objc private func selectApp(_ sender: NSMenuItem) { settings.layoutExcludedBundleIDs.append(sender.title) }
+    @objc private func removeApp() {
+        guard settings.layoutExcludedBundleIDs.indices.contains(table.selectedRow) else { return }
+        settings.layoutExcludedBundleIDs.remove(at: table.selectedRow)
+    }
+    func numberOfRows(in tableView: NSTableView) -> Int { settings.layoutExcludedBundleIDs.count }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? { NSTextField(labelWithString: settings.layoutExcludedBundleIDs[row]) }
 }
