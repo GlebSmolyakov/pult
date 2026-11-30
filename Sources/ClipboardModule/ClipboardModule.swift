@@ -1,0 +1,261 @@
+import AppKit
+import PultCore
+import os
+
+enum HistorySelection: Sendable { case clip(ClipRecord), snippet(Snippet) }
+
+private struct PasteRequest: Sendable {
+    let changeCount: Int
+    let pid: Int32?
+    let records: [ClipRecord]
+    var expires: Double? { earliestExpiry(records.map(\.expires)) }
+}
+
+@MainActor public final class ClipboardModule {
+    public let model: HistoryModel
+    private let settings: PultSettings
+    private let watcher: ClipboardWatcher
+    private var snippetHotkeyIDs: [String] = []
+    private var recordingObserver: NSObjectProtocol?
+    private var recordingHotkey = false
+    public private(set) var snippetHotkeyErrors: [Int64: String] = [:]
+    private var targetPID: Int32?
+    private let actionQueue = DispatchQueue(label: "local.pult.clipboard.actions", qos: .userInitiated)
+    public private(set) var recordingStopped = false
+    public var onStatusChange: (() -> Void)?
+    private var panel: HistoryPanel?
+    private var settingsObserver: NSObjectProtocol?
+    private let logger = Logger(subsystem: "local.pult", category: "clipboard")
+
+    public init(settings: PultSettings = .shared, store: ClipStore) {
+        self.settings = settings
+        let model = HistoryModel(store: store)
+        self.model = model
+        watcher = ClipboardWatcher(settings: settings, model: model)
+        let failure: () -> Void = { [weak self] in
+            self?.recordingStopped = true
+            self?.watcher.stop()
+            self?.onStatusChange?()
+        }
+        model.onSnippetsChange = { [weak self] in self?.registerSnippetHotkeys() }
+        watcher.onFailure = failure
+        model.onFailure = failure
+    }
+
+    public func start() {
+        guard settingsObserver == nil else { return }
+        model.reloadSnippets()
+        recordingObserver = NotificationCenter.default.addObserver(forName: .pultHotkeyRecordingChanged, object: nil, queue: .main) { [weak self] notification in
+            let recording = notification.userInfo?["recording"] as? Bool ?? false
+            MainActor.assumeIsolated { self?.recordingHotkey = recording; self?.registerSnippetHotkeys() }
+        }
+        watcher.start()
+        prune()
+        settingsObserver = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] notification in
+            let key = notification.userInfo?["key"] as? String
+            if key == "clipboardHotkey" { MainActor.assumeIsolated { self?.registerSnippetHotkeys() }; return }
+            guard key == "retentionDays" || key == "maxItems" || key == "maxHistoryMegabytes" else { return }
+            MainActor.assumeIsolated { self?.prune() }
+        }
+    }
+
+    deinit {
+        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
+        if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
+    }
+
+    private func prune() {
+        let retention = settings.retentionDays
+        let maximum = settings.maxItems
+        let budget = settings.maxHistoryMegabytes * 1024 * 1024
+        model.mutate { try $0.prune(retentionDays: retention, maxItems: maximum, maxBytes: budget) }
+    }
+
+    public func showHistory() {
+        targetPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if panel == nil {
+            panel = HistoryPanel(model: model, paste: { [weak self] selection, textOnly in self?.paste(selection, textOnly: textOnly) }, snippet: { [weak self] snippet in self?.pasteSnippet(snippet, expectedPID: self?.targetPID) }, action: { [weak self] action, record in self?.perform(action, record: record) })
+        }
+        model.reload()
+        panel?.show()
+    }
+
+    public func togglePause() { settings.recordingPaused.toggle() }
+    public var isPaused: Bool { settings.recordingPaused }
+    public func clearHistory() { model.mutate { try $0.clearUnpinned() } }
+
+    private func request(records: [ClipRecord], pid: Int32?) -> PasteRequest {
+        PasteRequest(changeCount: NSPasteboard.general.changeCount, pid: pid, records: records)
+    }
+
+    private func cancelExpired(_ request: PasteRequest) -> Bool {
+        let now = Date().timeIntervalSince1970
+        let expired = request.records.filter { $0.expires.map { $0 <= now } ?? false }
+        guard !expired.isEmpty else { return false }
+        model.mutate { store in for record in expired { try store.deleteExpired(id: record.id, now: now) } }
+        return true
+    }
+
+    private func paste(_ selection: [HistorySelection], textOnly: Bool) {
+        guard !selection.isEmpty else { return }
+        let records = selection.compactMap { value -> ClipRecord? in if case .clip(let record) = value { return record }; return nil }
+        let request = request(records: records, pid: targetPID)
+        panel?.orderOut(nil)
+        let store = model.store
+        model.workQueue.async { [weak self] in
+            do {
+                var output: [[Representation]] = []
+                var texts: [String] = []
+                var missing = false
+                for value in selection {
+                    switch value {
+                    case .clip(let record):
+                        let items = try store.representations(id: record.id)
+                        if items.isEmpty { missing = true }
+                        if selection.count == 1 && (!textOnly || record.kind == .image) { output = items }
+                        else { texts.append(plainTextForPaste(kind: record.kind, text: record.text, items: items)) }
+                    case .snippet(let snippet): texts.append(snippet.text)
+                    }
+                }
+                if output.isEmpty { output = [[Representation(type: "public.utf8-plain-text", data: Data(joinedTexts(texts).utf8))]] }
+                let prepared = output
+                let unavailable = missing
+                DispatchQueue.main.async {
+                    guard let self, !self.cancelExpired(request), !unavailable else { return }
+                    if self.write(prepared, request: request) {
+                        self.model.mutate { store in for record in records { try store.touch(id: record.id) } }
+                    }
+                }
+            } catch { Logger(subsystem: "local.pult", category: "clipboard").error("Clipboard store operation failed") }
+        }
+    }
+
+    @discardableResult private func write(_ representations: [[Representation]], request: PasteRequest) -> Bool {
+        guard !cancelExpired(request) else { return false }
+        let pasteboardItems = representations.map { reps in
+            let item = NSPasteboardItem()
+            for rep in reps { item.setData(rep.data, forType: NSPasteboard.PasteboardType(rep.type)) }
+            return item
+        }
+        guard let first = pasteboardItems.first else { return false }
+        first.setData(Data(), forType: NSPasteboard.PasteboardType(ownPasteboardType))
+        let pasteboard = NSPasteboard.general
+        guard !cancelExpired(request), shouldPaste(expectedChangeCount: request.changeCount, actualChangeCount: pasteboard.changeCount, expectedPID: request.pid, actualPID: NSWorkspace.shared.frontmostApplication?.processIdentifier, expires: request.expires) else { return false }
+        pasteboard.clearContents()
+        guard pasteboard.writeObjects(pasteboardItems) else {
+            logger.error("Clipboard write failed")
+            return false
+        }
+        let expectedChangeCount = pasteboard.changeCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, logger] in
+            guard let self, !self.cancelExpired(request) else { return }
+            guard shouldPaste(expectedChangeCount: expectedChangeCount, actualChangeCount: NSPasteboard.general.changeCount, expectedPID: request.pid, actualPID: NSWorkspace.shared.frontmostApplication?.processIdentifier, expires: request.expires) else {
+                logger.notice("Paste cancelled: clipboard or foreground application changed")
+                return
+            }
+            if !Paster.pasteCommandV() { logger.notice("Paste unavailable: Accessibility permission required; data remains in clipboard") }
+        }
+        return true
+    }
+
+    private func perform(_ action: ClipboardAction, record: ClipRecord) {
+        let request = request(records: [record], pid: targetPID)
+        panel?.orderOut(nil)
+        let store = model.store
+        let maxBytes = settings.maxClipMegabytes * 1024 * 1024
+        let actionQueue = actionQueue
+        model.workQueue.async { [weak self] in
+            do {
+                let items = try store.representations(id: record.id)
+                guard !items.isEmpty else {
+                    DispatchQueue.main.async { _ = self?.cancelExpired(request) }
+                    return
+                }
+                actionQueue.async {
+                    do {
+                        let text: String
+                        switch action {
+                        case .layout: text = correctedLayout(plainTextForPaste(kind: record.kind, text: record.text, items: items))
+                        case .cleanLink: text = cleanedLinks(plainTextForPaste(kind: record.kind, text: record.text, items: items))
+                        case .recognizeText: text = try recognizedText(items: items)
+                        }
+                        DispatchQueue.main.async {
+                            guard let self, !self.cancelExpired(request), !text.isEmpty else { return }
+                            let output = [[Representation(type: "public.utf8-plain-text", data: Data(text.utf8))]]
+                            guard text.utf8.count <= maxBytes, self.write(output, request: request) else { return }
+                            self.model.mutate { store in
+                                if case .recognizeText = action {
+                                    let snapshot = Snapshot(items: output.map { SnapshotItem(reps: $0) }, sourceBundleID: record.source)
+                                    if let classified = classify(snapshot) { try store.upsert(classified, source: record.source) }
+                                }
+                                try store.touch(id: record.id)
+                            }
+                            self.prune()
+                        }
+                    } catch {
+                        Logger(subsystem: "local.pult", category: "clipboard").error("Clipboard action failed")
+                        DispatchQueue.main.async {
+                            let alert = NSAlert()
+                            alert.messageText = "Не удалось выполнить действие."
+                            alert.runModal()
+                        }
+                    }
+                }
+            } catch { Logger(subsystem: "local.pult", category: "clipboard").error("Clipboard store operation failed") }
+        }
+    }
+
+    public func saveSnippet(id: Int64?, title: String, text: String, hotkey: KeyCombo?, completion: @escaping (String?) -> Void) {
+        guard !snippetHotkeyConflicts(hotkey, excluding: id, snippets: model.snippets, historyHotkey: settings.clipboardHotkey) else {
+            completion("Сочетание уже назначено истории или другому сниппету."); return
+        }
+        let store = model.store
+        model.workQueue.async { [weak self] in
+            do {
+                _ = try store.saveSnippet(id: id, title: title, text: text, hotkey: hotkey)
+                let snippets = try store.snippets()
+                DispatchQueue.main.async { self?.model.snippets = snippets; completion(nil) }
+            } catch { DispatchQueue.main.async { completion("Не удалось сохранить сниппет: сочетание занято или ошибка базы.") } }
+        }
+    }
+
+    public func deleteSnippet(id: Int64) {
+        let store = model.store
+        model.workQueue.async { [weak self] in
+            do {
+                try store.deleteSnippet(id: id)
+                let snippets = try store.snippets()
+                DispatchQueue.main.async { self?.model.snippets = snippets }
+            } catch { Logger(subsystem: "local.pult", category: "clipboard").error("Snippet operation failed") }
+        }
+    }
+
+    public func registerSnippetHotkeys() {
+        for id in snippetHotkeyIDs { HotkeyCenter.shared.unregister(id: id) }
+        snippetHotkeyIDs.removeAll()
+        snippetHotkeyErrors.removeAll()
+        if !recordingHotkey {
+            for snippet in model.snippets {
+                guard let combo = snippet.hotkey else { continue }
+                let id = "clipboard.snippet.\(snippet.id)"
+                let conflict = snippetHotkeyConflicts(combo, excluding: snippet.id, snippets: model.snippets, historyHotkey: settings.clipboardHotkey)
+                if conflict || !HotkeyCenter.shared.register(id: id, combo: combo, handler: { [weak self] in
+                    guard let self else { return }
+                    self.pasteSnippet(snippet, expectedPID: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+                }) {
+                    snippetHotkeyErrors[snippet.id] = "Сочетание \(combo.displayString) занято. Выберите другое."
+                } else { snippetHotkeyIDs.append(id) }
+            }
+        }
+        NotificationCenter.default.post(name: .pultSnippetsDidChange, object: self)
+    }
+
+    private func pasteSnippet(_ snippet: Snippet, expectedPID: Int32?) {
+        let request = request(records: [], pid: expectedPID)
+        panel?.orderOut(nil)
+        write([[Representation(type: "public.utf8-plain-text", data: Data(snippet.text.utf8))]], request: request)
+    }
+
+}
+
+public extension Notification.Name { static let pultSnippetsDidChange = Notification.Name("local.pult.snippetsChanged") }

@@ -1,0 +1,172 @@
+import AppKit
+import ServiceManagement
+import PultCore
+import ClipboardModule
+import Carbon.HIToolbox
+import os
+
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var recordingFailure: String?
+    private var hotkeyRegistered = false
+    private var stateItem: NSMenuItem?
+    private var hotkeyStateItem: NSMenuItem?
+    private var statusItem: NSStatusItem?
+    private var clipboard: ClipboardModule?
+    private let settings = PultSettings.shared
+    private var settingsWindow: NSWindow?
+    private var settingsObserver: NSObjectProtocol?
+    private var recordingObserver: NSObjectProtocol?
+    private var recordingHotkey = false
+    private var reportedConflicts = Set<String>()
+    private var historyItem: NSMenuItem?
+    private var pauseItem: NSMenuItem?
+    private var loginItem: NSMenuItem?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        do {
+            let cipher: HistoryCipher
+            do { cipher = try HistoryKeychain.loadOrCreate() }
+            catch { recordingFailure = "Буфер: запись остановлена — нет ключа"; throw error }
+            let store = try ClipStore(path: ClipStore.defaultPath(), cipher: cipher)
+            let clipboard = ClipboardModule(settings: settings, store: store)
+            self.clipboard = clipboard
+            clipboard.onStatusChange = { [weak self] in self?.updateMenu() }
+            clipboard.start()
+        } catch {
+            if recordingFailure == nil { recordingFailure = "Буфер: запись остановлена — ошибка базы" }
+            Logger(subsystem: "local.pult", category: "app").error("Clipboard recording unavailable")
+        }
+        recordingObserver = NotificationCenter.default.addObserver(forName: .pultHotkeyRecordingChanged, object: nil, queue: .main) { [weak self] notification in
+            let recording = notification.userInfo?["recording"] as? Bool ?? false
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.recordingHotkey = recording
+                if recording { HotkeyCenter.shared.unregister(id: "clipboard.history"); self.hotkeyRegistered = false; self.updateMenu() }
+                else { self.registerHotkey() }
+            }
+        }
+        buildMenu()
+        registerHotkey()
+        settingsObserver = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] notification in
+            let key = notification.userInfo?["key"] as? String
+            MainActor.assumeIsolated {
+                if key == "clipboardHotkey" { self?.registerHotkey() }
+                self?.updateMenu()
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        HotkeyCenter.shared.unregister(id: "clipboard.history")
+        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
+        if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
+    }
+
+    private func buildMenu() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "Пульт")
+        image?.isTemplate = true
+        item.button?.image = image
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.autoenablesItems = false
+        let state = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        state.isEnabled = false
+        menu.addItem(state)
+        stateItem = state
+        let hotkeyState = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        hotkeyState.isEnabled = false
+        menu.addItem(hotkeyState)
+        hotkeyStateItem = hotkeyState
+        historyItem = add("История буфера", action: #selector(showHistory), to: menu)
+        pauseItem = add("Пауза записи", action: #selector(togglePause), to: menu)
+        add("Очистить историю…", action: #selector(clearHistory), to: menu)
+        add("Настройки…", action: #selector(showSettings), to: menu)
+        loginItem = add("Запускать при входе", action: #selector(toggleLogin), to: menu)
+        menu.addItem(.separator())
+        add("Выход", action: #selector(quit), to: menu)
+        item.menu = menu
+        statusItem = item
+        updateMenu()
+    }
+
+    @discardableResult private func add(_ title: String, action: Selector, to menu: NSMenu) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+        return item
+    }
+
+    func menuWillOpen(_ menu: NSMenu) { updateMenu() }
+
+    private func updateMenu() {
+        let failure = recordingFailure ?? (clipboard?.recordingStopped == true ? "Буфер: запись остановлена — ошибка базы" : nil)
+        stateItem?.title = failure ?? ""
+        stateItem?.isHidden = failure == nil
+        hotkeyStateItem?.title = recordingHotkey ? "Хоткей: запись сочетания" : "Хоткей \(settings.clipboardHotkey.displayString): не зарегистрирован — сочетание занято или ошибка"
+        hotkeyStateItem?.isHidden = hotkeyRegistered && !recordingHotkey
+        historyItem?.isEnabled = clipboard != nil
+        pauseItem?.isEnabled = clipboard != nil
+        historyItem?.keyEquivalent = settings.clipboardHotkey.menuKeyEquivalent
+        historyItem?.keyEquivalentModifierMask = settings.clipboardHotkey.menuModifierFlags
+        pauseItem?.state = settings.recordingPaused ? .on : .off
+        loginItem?.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+
+    private func registerHotkey() {
+        guard !recordingHotkey else { return }
+        HotkeyCenter.shared.unregister(id: "clipboard.history")
+        clipboard?.registerSnippetHotkeys()
+        let combo = settings.clipboardHotkey
+        let registered = HotkeyCenter.shared.register(id: "clipboard.history", combo: combo) { [weak self] in self?.clipboard?.showHistory() }
+        hotkeyRegistered = registered
+        updateMenu()
+        let identifier = "\(combo.keyCode):\(combo.carbonModifiers)"
+        if !registered && reportedConflicts.insert(identifier).inserted {
+            DispatchQueue.main.async {
+                let alert = NSAlert()
+                alert.messageText = "Сочетание \(combo.displayString) занято другим приложением. Выберите другое в настройках."
+                alert.runModal()
+            }
+        }
+    }
+
+    @objc private func showHistory() { clipboard?.showHistory() }
+    @objc private func togglePause() { clipboard?.togglePause(); updateMenu() }
+
+    @objc private func clearHistory() {
+        let alert = NSAlert()
+        alert.messageText = "Очистить историю буфера?"
+        alert.informativeText = "Закреплённые записи останутся."
+        alert.addButton(withTitle: "Очистить")
+        alert.addButton(withTitle: "Отмена")
+        if alert.runModal() == .alertFirstButtonReturn { clipboard?.clearHistory() }
+    }
+
+    @objc private func showSettings() {
+        if settingsWindow == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 620), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+            window.title = "Настройки Пульта"
+            window.isReleasedWhenClosed = false
+            window.contentView = SettingsView(settings: settings, clipboard: clipboard)
+            window.center()
+            settingsWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
+            else { try SMAppService.mainApp.register() }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Не удалось изменить запуск при входе."
+            alert.runModal()
+        }
+        updateMenu()
+    }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+}

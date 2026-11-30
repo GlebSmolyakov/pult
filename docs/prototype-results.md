@@ -1,6 +1,6 @@
 # Итоги прототипа — 30.11.2026
 
-Прототип: `Sources/Pult/Probe.swift`, сборка `scripts/build.sh`, запуск фазами
+Код прототипа — в коммите `52fc74c`, файл `Sources/Pult/Probe.swift`; сборка `scripts/build.sh`, запуск фазами
 `open -n build/Pult.app --args --phase passive|keyboard|layout|screen`. Отчёт пишется в `probe/report.log`.
 Мак: macOS 27.0.1 (26A434), Apple Silicon, Swift 6.4.2 из Command Line Tools, Xcode не установлен.
 Подпись на прототипе — без сертификата, песочница включена, права на сеть нет.
