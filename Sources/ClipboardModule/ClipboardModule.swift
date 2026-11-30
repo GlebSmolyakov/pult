@@ -244,7 +244,11 @@ private struct PasteRequest: Sendable {
 
     public func saveSnippet(id: Int64?, title: String, text: String, hotkey: KeyCombo?, completion: @escaping (String?) -> Void) {
         guard !snippetHotkeyConflicts(hotkey, excluding: id, snippets: model.snippets, historyHotkey: settings.clipboardHotkey) else {
-            completion("Сочетание уже назначено истории или другому сниппету."); return
+            let owner = hotkey == settings.clipboardHotkey ? "Окно истории" : "Сниппет «\(model.snippets.first { $0.id != id && $0.hotkey == hotkey }?.title ?? "")»"
+            completion("Сочетание занято: \(owner)"); return
+        }
+        if let hotkey, let owner = settings.hotkeyOwner(of: hotkey, excluding: "snippet") {
+            completion("Сочетание занято: \(owner)"); return
         }
         let store = model.store
         model.workQueue.async { [weak self] in

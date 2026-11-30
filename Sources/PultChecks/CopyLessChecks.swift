@@ -108,21 +108,20 @@ func copyLessProtectionChecks() throws {
     try archive.text("optional metadata", created: nil, source: nil)
     let store = try makeStore()
     let report = try CopyLessImporter.run(at: root, store: store, options: copyLessOptions(), now: now)
-    check(report.imported == 3 && report.pinned == 0)
+    check(report.imported == 2 && report.pinned == 0)
     check(report.markers == 1 && report.excludedSources == 1 && report.expiredSecrets == 1)
-    check(report.tooLarge == 1 && report.tooOld == 1 && report.damaged == 5)
+    check(report.tooLarge == 1 && report.tooOld == 1 && report.damaged == 6)
     let rows = try store.list()
     let key = try require(rows.first { $0.text == secret })
     check(key.created == now - 1800 && key.expires == now + 1800 && !key.pinned)
     check(rows.first { $0.text == urlSecret }?.expires == now + 2700)
-    let optional = try require(rows.first { $0.text == "optional metadata" })
-    check(optional.created == now && optional.source == nil)
-    check(report.message.contains("3 записей, закреплено 0"))
-    check(report.message.contains("повреждённые или неподдерживаемые — 5"))
+    check(!rows.contains { $0.text == "optional metadata" })
+    check(report.message.contains("2 записей, закреплено 0"))
+    check(report.message.contains("повреждённые или неподдерживаемые — 6"))
     let existing = try makeStore()
     _ = try existing.upsert(require(classify(textSnapshot(secret))), source: nil, now: now - 30)
     _ = try CopyLessImporter.run(at: root, store: existing, options: copyLessOptions(), now: now)
-    check(try existing.list().first { $0.text == secret }?.expires == now + 1800)
+    check(try existing.list().first { $0.text == secret }?.expires == now + 3570)
 }
 
 func copyLessFormatAndPruneChecks() throws {
@@ -196,7 +195,7 @@ func copyLessPinCollisionChecks() throws {
     _ = try otherStore.upsert(classified, source: nil, now: now - 40)
     let other = try CopyLessImporter.run(at: root, store: otherStore, options: copyLessOptions(), now: now)
     check(other.pinned == 0)
-    check(try otherStore.list().first?.expires == now + 3550)
+    check(try otherStore.list().first?.expires == now + 3560)
 }
 
 func copyLessCleanupChecks() throws {
@@ -221,4 +220,91 @@ func copyLessCleanupChecks() throws {
     check(try CopyLessImporter.removeImportedArchive(at: inside, homeDirectory: home))
     check(FileManager.default.fileExists(atPath: sibling.path))
     check(try !CopyLessImporter.removeImportedArchive(at: outside, homeDirectory: nil))
+}
+
+func copyLessArchiveMergeChecks() throws {
+    let now = 1_800_000_000.0
+    for favorite in [false, true] {
+        for alreadyPinned in [false, true] {
+            for offset in [-100.0, 0, 100] {
+                let root = FileManager.default.temporaryDirectory.appendingPathComponent("pult-copyless-\(UUID().uuidString).clarchive")
+                defer { try? FileManager.default.removeItem(at: root) }
+                let archive = try SyntheticCopyLess(at: root)
+                let store = try makeStore()
+                let rich = [Representation(type: "public.rtf", data: Data("{\\rtf1 fresh}".utf8)), Representation(type: "public.html", data: Data("<b>fresh</b>".utf8))]
+                let live = try require(classify(textSnapshot("same", extras: rich)))
+                let id = try store.upsert(live, source: "test.live", now: now)
+                if alreadyPinned { try store.setPinned(id: id, true) }
+                try archive.text("same", created: now + offset, list: favorite ? "__favorite__" : "__inbox__")
+                for _ in 0..<2 {
+                    let report = try CopyLessImporter.run(at: root, store: store, options: copyLessOptions(), now: now + 200)
+                    let row = try require(store.list().first)
+                    check(report.imported == 1 && row.id == id)
+                    check(row.created == now && row.used == now + max(offset, 0))
+                    check(row.pinned == (favorite || alreadyPinned))
+                    check(row.source == (offset > 0 ? "test.copyless" : "test.live"))
+                    let reps = try store.representations(id: id, now: now + 200).flatMap { $0 }
+                    check(reps.count == (offset > 0 ? 1 : 3))
+                    check(offset > 0 || rich.allSatisfy { reps.contains($0) })
+                }
+                try store.upsert(try require(classify(textSnapshot("older competitor"))), source: nil, now: now - 10)
+                try store.prune(now: now + 200, retentionDays: 30, maxItems: 1)
+                check(try store.list().contains { $0.id == id }, "import cannot make live record older during count pruning")
+                try store.upsert(try require(classify(textSnapshot("older competitor"))), source: nil, now: now - 10)
+                try store.prune(now: now + 200, retentionDays: 30, maxItems: 2000, maxBytes: live.bytes)
+                check(try store.list().contains { $0.id == id }, "import cannot make live record older during byte pruning")
+            }
+        }
+    }
+}
+
+func copyLessDateChecks() throws {
+    let now = 1_800_000_000.0
+    for secret in [false, true] {
+        for invalid in ["missing", "string", "boolean", "null", "future"] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("pult-copyless-\(UUID().uuidString).clarchive")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let archive = try SyntheticCopyLess(at: root, version: secret ? "vFuture" : "v2")
+            let text = secret ? "ghp_" + String(repeating: "d", count: 36) : "ordinary"
+            let entry = try archive.text(text, created: invalid == "future" ? now + 86401 : nil, list: "__favorite__")
+            let metadata = entry.appendingPathComponent("Metadata.json")
+            if invalid != "missing" && invalid != "future" {
+                var object = try require(JSONSerialization.jsonObject(with: Data(contentsOf: metadata)) as? [String: Any])
+                object["creationDate"] = invalid == "string" ? "123" : invalid == "boolean" ? true : NSNull()
+                try JSONSerialization.data(withJSONObject: object).write(to: metadata)
+            }
+            try archive.text("valid neighbor", created: now - 1)
+            let store = try makeStore()
+            let report = try CopyLessImporter.run(at: root, store: store, options: copyLessOptions(), now: now)
+            check(report.damaged == 1 && report.imported == 1 && report.expiredSecrets == 0)
+            check(try store.list().map(\.text) == ["valid neighbor"], "invalid date is skipped while valid neighbor imports for compatible versions")
+        }
+    }
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("pult-copyless-\(UUID().uuidString).clarchive")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let archive = try SyntheticCopyLess(at: root)
+    try archive.text("future boundary", created: now + 86400)
+    let store = try makeStore()
+    let report = try CopyLessImporter.run(at: root, store: store, options: copyLessOptions(), now: now)
+    check(report.damaged == 0 && report.imported == 1)
+    check(try store.list().first?.created == now + 86400)
+}
+
+func copyLessDiscardedSecretChecks() throws {
+    let now = 1_800_000_000.0
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("pult-copyless-\(UUID().uuidString).clarchive")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let archive = try SyntheticCopyLess(at: root)
+    let secret = Representation(type: "public.url", data: Data("https://example.test/?token=synthetic".utf8))
+    try archive.text("same", created: now - 3500, list: "__favorite__", extra: [secret])
+    let store = try makeStore()
+    let live = try require(classify(textSnapshot("same")))
+    let id = try store.upsert(live, source: "test.live", now: now - 10)
+    let report = try CopyLessImporter.run(at: root, store: store, options: copyLessOptions(), now: now)
+    let row = try require(store.list().first)
+    check(report.imported == 1 && row.id == id && row.used == now - 10)
+    check(row.expires == nil && !row.pinned && row.source == "test.live", "discarded archive secret cannot expire fresh ordinary content")
+    check(try store.representations(id: id, now: now) == live.items.map(\.reps))
+    try store.prune(now: now + 101, retentionDays: 30, maxItems: 2000)
+    check(try store.list().count == 1)
 }

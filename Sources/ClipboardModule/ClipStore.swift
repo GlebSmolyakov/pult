@@ -196,6 +196,14 @@ public final class ClipStore: @unchecked Sendable {
     }
 
     @discardableResult public func upsert(_ clip: Classified, source: String?, now: Double = Date().timeIntervalSince1970) throws -> Int64 {
+        try save(clip, source: source, now: now, favorite: nil)
+    }
+
+    @discardableResult public func mergeArchived(_ clip: Classified, source: String?, created: Double, favorite: Bool) throws -> Int64 {
+        try save(clip, source: source, now: created, favorite: favorite)
+    }
+
+    private func save(_ clip: Classified, source: String?, now: Double, favorite: Bool?) throws -> Int64 {
         try queue.sync {
             let before = sqlite3_total_changes64(database)
             let secret = containsSecret(clip)
@@ -207,16 +215,25 @@ public final class ClipStore: @unchecked Sendable {
                     try step(stmt)
                 }
                 if sqlite3_total_changes64(database) != before { try markDeletionCleanup() }
-                let existing: Int64? = try statement("SELECT id FROM clips WHERE hash=?") { stmt in
+                let existing: (id: Int64, used: Double)? = try statement("SELECT id,used FROM clips WHERE hash=?") { stmt in
                     try bind(hash, to: 1, in: stmt)
                     let result = sqlite3_step(stmt)
-                    if result == SQLITE_ROW { return sqlite3_column_int64(stmt, 0) }
+                    if result == SQLITE_ROW { return (sqlite3_column_int64(stmt, 0), sqlite3_column_double(stmt, 1)) }
                     guard result == SQLITE_DONE else { throw ClipStoreError(code: result) }
                     return nil
                 }
+                if let favorite, let existing, existing.used >= now {
+                    try statement("UPDATE clips SET pinned=CASE WHEN ? OR expires IS NOT NULL THEN 0 WHEN ? THEN 1 ELSE pinned END WHERE id=?") { stmt in
+                        try check(sqlite3_bind_int(stmt, 1, secret ? 1 : 0))
+                        try check(sqlite3_bind_int(stmt, 2, favorite ? 1 : 0))
+                        try check(sqlite3_bind_int64(stmt, 3, existing.id))
+                        try step(stmt)
+                    }
+                    return existing.id
+                }
                 let id: Int64
                 if let existing {
-                    id = existing
+                    id = existing.id
                     try statement("UPDATE clips SET used=?,bytes=?,source=?,expires=CASE WHEN ? THEN MIN(COALESCE(expires,?),?) ELSE expires END,pinned=CASE WHEN ? THEN 0 ELSE pinned END WHERE id=?") { stmt in
                         try check(sqlite3_bind_double(stmt, 1, now))
                         try check(sqlite3_bind_int64(stmt, 2, Int64(clip.bytes)))
@@ -257,6 +274,13 @@ public final class ClipStore: @unchecked Sendable {
                             try bind(cipher.encrypt(rep.data, context: "\(hash):\(index):\(rep.type)"), to: 4, in: stmt)
                             try step(stmt)
                         }
+                    }
+                }
+                if let favorite {
+                    try statement("UPDATE clips SET pinned=CASE WHEN expires IS NOT NULL THEN 0 WHEN ? THEN 1 ELSE pinned END WHERE id=?") { stmt in
+                        try check(sqlite3_bind_int(stmt, 1, favorite ? 1 : 0))
+                        try check(sqlite3_bind_int64(stmt, 2, id))
+                        try step(stmt)
                     }
                 }
                 return id

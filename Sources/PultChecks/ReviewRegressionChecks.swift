@@ -29,33 +29,25 @@ private final class ReviewPasteboard: LayoutPasteboard, ClipboardWatchPasteboard
     var writes = 0
     var reads = 0
     var onRead: (() -> Void)?
-    private var provider: (() -> Void)?
     var hasOwnMarker: Bool { items.contains { $0[ownPasteboardType] != nil } }
     var text: String? { items.first?["public.utf8-plain-text"].flatMap { String(data: $0, encoding: .utf8) } }
-    func requestText() -> String? {
-        let callback = provider; provider = nil
-        let result = text
-        callback?()
-        return result
-    }
+    func requestText() -> String? { text }
     func copy(_ text: String, marker: String? = nil) {
         var item = ["public.utf8-plain-text": Data(text.utf8)]
         if let marker { item[marker] = Data() }
-        provider = nil; items = [item]; count += 1
+        items = [item]; count += 1
     }
     func snapshot(budget: LayoutReadBudget) -> LayoutSelection.Snapshot? {
         budget.accepts(bytes: items.flatMap { $0.values }.reduce(0) { $0 + $1.count }) ? items : nil
     }
     func write(_ items: LayoutSelection.Snapshot) -> Bool {
-        writes += 1; count += 1; provider = nil
+        writes += 1; count += 1
         let success = !failedWrites.contains(writes)
         self.items = success ? items : []
         return success
     }
-    func writeText(_ text: String, consumed: @escaping () -> Void) -> Bool {
-        let success = write([["public.utf8-plain-text": Data(text.utf8), ownPasteboardType: Data()]])
-        if success { provider = consumed }
-        return success
+    func writeText(_ text: String) -> Bool {
+        write([["public.utf8-plain-text": Data(text.utf8), "org.nspasteboard.TransientType": Data()]])
     }
     func candidate() -> ClipboardReadCandidate {
         let captured = items
@@ -69,7 +61,6 @@ private final class ReviewPasteboard: LayoutPasteboard, ClipboardWatchPasteboard
 func reviewSelectionRegressions() {
     for delay in [0.0, 0.6, 1.99, 2.1] {
         let board = ReviewPasteboard()
-        let saved = board.items
         let clock = ReviewClock()
         let quiet = QuietPasteboard()
         let transaction = LayoutSelection(board: board, quiet: quiet, later: clock.later, now: { clock.time }, read: { work, done in done(work()) })
@@ -77,16 +68,19 @@ func reviewSelectionRegressions() {
         var received: String?
         transaction.run(valid: { true }, send: { code in
             if code == 8 { board.copy("selected") }
-            if code == 9 { clock.later(delay) { received = board.requestText() } }
+            if code == 9 {
+                clock.later(0.02) { check(board.requestText() == "SELECTED", "unrelated first reader sees transformed text") }
+                clock.later(delay) { received = board.requestText() }
+            }
             return true
         }, transform: { $0.uppercased() }, pasted: {}, completion: { completed += 1 })
         clock.advance(to: 0.35)
         if delay > 0.35 { check(board.text == "SELECTED", "old secret cannot replace unread selection") }
         clock.advance(to: 2.5)
         check(received == "SELECTED", "recipient always reads converted selection")
-        check(completed == 1, "receipt and timeout complete once")
-        if delay < 2 { check(board.items == saved, "all old representations restored after receipt") }
-        else { check(board.text == "SELECTED", "unconfirmed/late receipt never restores old secret") }
+        check(completed == 1, "selection completes once without waiting for readers")
+        check(board.text == "SELECTED" && board.writes == 2, "every reader leaves transformed text in clipboard")
+        check(board.items.first?["org.nspasteboard.TransientType"] != nil)
         check(quiet.shouldSkip(board.count), "temporary text/restoration excluded from history")
         board.copy("external")
         check(!quiet.shouldSkip(board.count), "next user copy remains eligible")
@@ -101,13 +95,13 @@ func reviewSelectionRegressions() {
             return true
         }, transform: { $0.uppercased() }, pasted: {}, completion: { completed += 1 })
         clock.advance(to: 3)
-        check(completed == 1 && board.text == "SELECTED", "client that never requests provider keeps transformed clipboard")
+        check(completed == 1 && board.text == "SELECTED", "client that never reads keeps transformed clipboard")
         check(quiet.shouldSkip(board.count), "unread transformed clipboard never enters history")
         check(board.requestText() == "SELECTED")
         clock.advance(to: 4)
-        check(board.text == "SELECTED", "provider called after deadline cannot restore secret")
+        check(board.text == "SELECTED", "reader after completion cannot restore secret")
     }
-    for failed in [Set([1]), Set([2]), Set([3]), Set([3, 4])] {
+    for failed in [Set([1]), Set([2]), Set([1, 2]), Set([2, 3])] {
         let board = ReviewPasteboard()
         let saved = board.items
         board.failedWrites = failed
@@ -116,26 +110,31 @@ func reviewSelectionRegressions() {
         let transaction = LayoutSelection(board: board, quiet: quiet, later: clock.later, now: { clock.time }, read: { work, done in done(work()) })
         var sent: [UInt16] = []
         var completed = 0
-        var retained: LayoutSelection.Snapshot?
-        transaction.onRestorationChange = { retained = $0 }
+        var restorationFailures = 0
+        transaction.onRestorationFailure = { restorationFailures += 1 }
         transaction.run(valid: { true }, send: { code in
             sent.append(code)
             if code == 8 { board.copy("selected") }
-            if code == 9 { check(board.requestText() == "SELECTED") }
             return true
         }, transform: { $0.uppercased() }, pasted: {}, completion: { completed += 1 })
         clock.advance(to: 3)
         check(completed == 1)
         if failed.contains(1) { check(sent.isEmpty, "failed marker never sends copy") }
-        if failed.contains(2) { check(sent == [8], "failed converted write never sends paste") }
+        else { check(sent == [8], "failed converted write never sends paste") }
         if failed.count == 2 {
-            check(board.writes == 4, "restoration retried exactly once")
-            check(transaction.pendingRestoration == saved && retained == saved, "failed restoration retains every saved representation for menu status")
+            check(restorationFailures == 1, "restoration failure reports status once without retry")
+            check(board.writes == (failed.contains(1) ? 2 : 3))
         } else {
-            check(board.items == saved, "failed write recovers original clipboard")
-            check(transaction.pendingRestoration == nil && retained == nil)
+            check(board.items == saved && restorationFailures == 0, "failed write recovers original clipboard before paste")
         }
         check(quiet.shouldSkip(board.count))
+        board.failedWrites = []
+        transaction.run(valid: { true }, send: { code in
+            if code == 8 { board.copy("next") }
+            return true
+        }, transform: { $0.uppercased() }, pasted: {}, completion: { completed += 1 })
+        clock.advance(to: 4)
+        check(completed == 2 && board.text == "NEXT", "failed restoration never blocks another selection")
     }
     for cancelled in [false, true] {
         for delay in [0.25, 0.7, 1.65] {
@@ -157,6 +156,7 @@ func reviewSelectionRegressions() {
             }, transform: { $0.uppercased() }, pasted: {}, completion: { completed += 1 })
             clock.advance(to: 0.22)
             check(quiet.shouldSkip(board.count) && completed == 0, "copy timeout keeps quarantine even after cancellation")
+            check(board.items == saved, "no selection restores original immediately before quarantine")
             clock.advance(to: delay + 0.01)
             check(quiet.shouldSkip(board.count), "late private copy excluded throughout quarantine")
             clock.advance(to: 2)
@@ -165,6 +165,56 @@ func reviewSelectionRegressions() {
             check(quiet.shouldSkip(board.count))
         }
     }
+    do {
+        let board = ReviewPasteboard()
+        board.failedWrites = [2]
+        let clock = ReviewClock()
+        let quiet = QuietPasteboard()
+        let transaction = LayoutSelection(board: board, quiet: quiet, later: clock.later, now: { clock.time }, read: { work, done in done(work()) })
+        var failures = 0
+        var completed = 0
+        transaction.onRestorationFailure = { failures += 1 }
+        transaction.run(valid: { true }, send: { _ in true }, transform: { $0 }, pasted: { check(false) }, completion: { completed += 1 })
+        clock.advance(to: 0.23)
+        check(failures == 1 && board.writes == 2, "no-selection restoration failure reports immediately")
+        clock.advance(to: 2)
+        check(completed == 1 && board.writes == 2, "no-selection restoration is never retried")
+        transaction.run(valid: { true }, send: { code in
+            if code == 8 { board.copy("next") }
+            return true
+        }, transform: { $0.uppercased() }, pasted: {}, completion: { completed += 1 })
+        clock.advance(to: 3)
+        check(completed == 2 && board.text == "NEXT", "no-selection write failure permits next selection")
+    }
+    for changes in [1, 2, 3] {
+        for ownMarker in [false, true] {
+            let board = ReviewPasteboard()
+            let clock = ReviewClock()
+            let quiet = QuietPasteboard()
+            var completed = 0
+            let transaction = LayoutSelection(board: board, quiet: quiet, later: clock.later, now: { clock.time }, read: { work, done in done(work()) })
+            transaction.run(valid: { true }, send: { _ in true }, transform: { $0 }, pasted: { check(false) }, completion: { completed += 1 })
+            clock.advance(to: 0.23)
+            let writes = board.writes
+            for _ in 0..<changes { board.copy("late", marker: ownMarker ? ownPasteboardType : nil) }
+            clock.advance(to: 2)
+            let serviceCopy = changes == 1 && !ownMarker
+            check(completed == 1)
+            check(board.writes == writes + (serviceCopy ? 1 : 0), "quarantine restores only one unmarked change")
+            check(serviceCopy ? board.text == "saved secret" : board.text == "late")
+            check(serviceCopy || !quiet.shouldSkip(board.count), "multiple or own-marked changes are not suppressed as late service copy")
+        }
+    }
+    do {
+        let board = ReviewPasteboard()
+        let clock = ReviewClock()
+        let quiet = QuietPasteboard()
+        LayoutSelection(board: board, quiet: quiet, later: clock.later, now: { clock.time }, read: { work, done in done(work()) }).run(valid: { true }, send: { _ in true }, transform: { $0 }, pasted: { check(false) }, completion: {})
+        clock.advance(to: 2)
+        board.copy("after quarantine")
+        check(!quiet.shouldSkip(board.count), "documented late copy after quarantine is an ordinary history candidate")
+    }
+
     for marker in sensitivePasteboardTypes {
         let board = ReviewPasteboard()
         let saved = board.items
@@ -174,7 +224,9 @@ func reviewSelectionRegressions() {
             sent.append(code); if code == 8 { board.copy("private", marker: marker) }; return true
         }, transform: { _ in check(false, "protected selection must not be transformed"); return "" }, pasted: {}, completion: {})
         clock.advance(to: 3)
-        check(sent == [8] && board.items == saved, "every history protection marker also blocks layout paste")
+        check(sent == [8], "every history protection marker blocks layout paste")
+        if marker == ownPasteboardType { check(board.text == "private", "own-marked external change is preserved") }
+        else { check(board.items == saved, "rejected selection restores previous clipboard before any paste") }
     }
     for externalAt in [0.03, 0.08] {
         let board = ReviewPasteboard()
@@ -189,7 +241,7 @@ func reviewSelectionRegressions() {
         }, transform: { $0.uppercased() }, pasted: {}, completion: {})
         clock.later(externalAt) { board.copy("external") }
         clock.advance(to: 3)
-        check(board.text == "external", "external clipboard preserved before restore or retry")
+        check(board.text == "external", "external clipboard preserved after paste")
         check(!quiet.shouldSkip(board.count), "external copy is not marked as layout output")
     }
 }
@@ -285,5 +337,46 @@ func reviewSelectionRegressions() {
         _ = try store.saveSnippet(id: id, title: "Moved", text: "text", hotkey: other)
         clipboard.model.snippets = try store.snippets()
         check(hotkeys.register(id: "probe", combo: moduleCombo, handler: {}), "changing snippet combination releases old ownership")
+    }
+}
+
+@MainActor func reviewSnippetSaveConflicts() throws {
+    let suite = "PultChecks.snippet.save.\(UUID().uuidString)"
+    let defaults = try require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = PultSettings(defaults: defaults)
+    let store = try makeStore()
+    let hotkeys = HotkeyCenter(register: { _ in true }, unregister: { _ in })
+    let clipboard = ClipboardModule(settings: settings, store: store, observesPasteboard: false, hotkeys: hotkeys)
+    let own = KeyCombo(keyCode: 28, carbonModifiers: 512)
+    let other = KeyCombo(keyCode: 29, carbonModifiers: 512)
+    let id = try store.saveSnippet(title: "Editing", text: "original", hotkey: own)
+    _ = try store.saveSnippet(title: "Other", text: "other", hotkey: other)
+    clipboard.model.snippets = try store.snippets()
+    let original = try store.snippets()
+    let conflicts = [(settings.clipboardHotkey, "Окно истории"), (settings.screenshotHotkey, "Снимок области"), (settings.layoutCaseHotkey, "Смена регистра"), (other, "Сниппет «Other»")]
+    for editing in [false, true] {
+        for (combo, owner) in conflicts {
+            var message: String?
+            var called = false
+            clipboard.saveSnippet(id: editing ? id : nil, title: "Rejected", text: "rejected", hotkey: combo) { message = $0; called = true }
+            check(called && message == "Сочетание занято: \(owner)")
+            check(try store.snippets() == original, "conflicting create and edit leave database unchanged")
+        }
+    }
+    let restartedHotkeys = HotkeyCenter(register: { _ in true }, unregister: { _ in })
+    let restarted = ClipboardModule(settings: settings, store: store, observesPasteboard: false, hotkeys: restartedHotkeys)
+    restarted.model.snippets = try store.snippets()
+    for (combo, _) in conflicts.prefix(3) {
+        check(restartedHotkeys.register(id: "module.\(combo.keyCode)", combo: combo, handler: {}), "rejected snippet cannot take module hotkey after restart")
+    }
+    for hotkey in [own, nil] {
+        var done = false
+        var error: String?
+        clipboard.saveSnippet(id: id, title: "Accepted", text: "updated", hotkey: hotkey) { error = $0; done = true }
+        let deadline = Date().addingTimeInterval(2)
+        while !done && Date() < deadline { _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+        check(done && error == nil, "same snippet hotkey and empty hotkey remain valid")
+        check(try store.snippets().first { $0.id == id }?.hotkey == hotkey)
     }
 }

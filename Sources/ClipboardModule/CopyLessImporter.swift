@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import CoreFoundation
 
 public struct CopyLessImportOptions: Sendable {
     public var excludedBundleIDs: Set<String>
@@ -110,10 +111,11 @@ public enum CopyLessImporter {
             if unknownVersion && snapshots.contains(where: { $0.pathExtension != "clsnapshot" }) { throw CopyLessImportError.unknownFormat }
             for url in snapshots.filter({ $0.pathExtension == "clsnapshot" }) {
                 let values = try? dictionary(at: url.appendingPathComponent("Metadata.json"))
-                let referenceDate = values?["creationDate"] as? Double
-                let created = referenceDate.map { Date(timeIntervalSinceReferenceDate: $0).timeIntervalSince1970 } ?? now
+                let number = values?["creationDate"] as? NSNumber
+                let referenceDate = number.flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.doubleValue }
+                let created = referenceDate.map { Date(timeIntervalSinceReferenceDate: $0).timeIntervalSince1970 } ?? 0
                 let order = values?["allListOrder"] as? Double ?? values?["ownListOrder"] as? Double ?? 0
-                entries.append(Entry(url: url, created: created, order: order, favorite: metadata["name"] as? String == "__favorite__", source: values?["sourceAppBundleIdentifier"] as? String, damaged: values == nil || !created.isFinite || !order.isFinite))
+                entries.append(Entry(url: url, created: created, order: order, favorite: metadata["name"] as? String == "__favorite__", source: values?["sourceAppBundleIdentifier"] as? String, damaged: referenceDate == nil || !created.isFinite || created > now + 86400 || !order.isFinite))
             }
         }
         if unknownVersion && lists == 0 { throw CopyLessImportError.unknownFormat }
@@ -124,7 +126,7 @@ public enum CopyLessImporter {
         }
         if unknownVersion {
             do {
-                for entry in entries { try autoreleasepool { _ = try snapshot(entry) } }
+                for entry in entries where !entry.damaged { try autoreleasepool { _ = try snapshot(entry) } }
             } catch { throw CopyLessImportError.unknownFormat }
         }
         var report = CopyLessImportReport()
@@ -147,11 +149,8 @@ public enum CopyLessImporter {
                 if secret && entry.created + 3600 <= now { report.expiredSecrets += 1; return }
                 if clip.bytes > options.maxClipBytes { report.tooLarge += 1; return }
                 if !entry.favorite && entry.created < now - Double(options.retentionDays) * 86400 { report.tooOld += 1; return }
-                let id = try store.upsert(clip, source: value.sourceBundleID, now: entry.created)
+                let id = try store.mergeArchived(clip, source: value.sourceBundleID, created: entry.created, favorite: entry.favorite)
                 imported.insert(id)
-                if entry.favorite && !secret {
-                    try store.setPinned(id: id, true)
-                }
             }
         }
         try store.prune(now: now, retentionDays: options.retentionDays, maxItems: options.maxItems, maxBytes: options.maxHistoryBytes)

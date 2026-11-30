@@ -108,19 +108,15 @@ private func layoutEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: St
 private final class FakeLayoutPasteboard: LayoutPasteboard {
     var count = 1
     var items: [[String: Data]] = [["public.utf8-plain-text": Data("original".utf8), "public.rtf": Data([1, 2])]]
-    var consumed: (() -> Void)?
     var text: String? {
-        let callback = consumed; consumed = nil; callback?()
         return items.first?["public.utf8-plain-text"].flatMap { String(data: $0, encoding: .utf8) }
     }
     var hasOwnMarker: Bool { items.contains { $0[ownPasteboardType] != nil } }
     var onSnapshot: (() -> Void)?
     func snapshot(budget: LayoutReadBudget) -> [[String: Data]]? { onSnapshot?(); return budget.accepts(bytes: items.flatMap { $0.values }.reduce(0) { $0 + $1.count }) ? items : nil }
-    @discardableResult func write(_ items: [[String: Data]]) -> Bool { consumed = nil; self.items = items; count += 1; return true }
-    func writeText(_ text: String, consumed: @escaping () -> Void) -> Bool {
-        write([["public.utf8-plain-text": Data(text.utf8), ownPasteboardType: Data()]])
-        self.consumed = consumed
-        return true
+    @discardableResult func write(_ items: [[String: Data]]) -> Bool { self.items = items; count += 1; return true }
+    func writeText(_ text: String) -> Bool {
+        write([["public.utf8-plain-text": Data(text.utf8), "org.nspasteboard.TransientType": Data()]])
     }
 }
 
@@ -201,15 +197,20 @@ func layoutSelectionChecks() throws {
         clock.next()
         if scenario == "external" || scenario == "copy external" {
             board.write([["public.utf8-plain-text": Data("external".utf8)]])
-            check(!quiet.consumeChange(board.count, previous: &previous), "external copy deferred during quiet window")
+            if scenario == "copy external" { check(!quiet.consumeChange(board.count, previous: &previous), "external copy deferred during snapshot") }
+            else { check(!quiet.shouldSkip(board.count), "external copy after paste is immediately eligible") }
         }
         clock.drain()
         delayed?()
         clock.drain()
         layoutEqual(completed, 1, scenario)
-        let external = ["external", "copy external", "transform external", "snapshot external", "external before poll", "external before cancelled poll"].contains(scenario)
-        if external { layoutEqual(board.text, "external", scenario); check(quiet.consumeChange(board.count, previous: &previous), "external copy recorded after quiet window") }
-        else {
+        let external = ["external", "copy external", "transform external", "snapshot external", "external before poll", "external before cancelled poll", ownPasteboardType].contains(scenario)
+        if external { layoutEqual(board.text, scenario == ownPasteboardType ? "ghbdtn" : "external", scenario); check(quiet.consumeChange(board.count, previous: &previous), "external copy recorded after quiet window") }
+        else if ["convert", "case", "vscode selection"].contains(scenario) {
+            layoutEqual(board.text, scenario == "case" ? "GHBDTN" : "привет", scenario)
+            check(board.items.first?["org.nspasteboard.TransientType"] != nil)
+            check(!quiet.consumeChange(board.count, previous: &previous), "transformed clipboard never enters history: \(scenario)")
+        } else {
             layoutEqual(board.items, original, scenario)
             check(!quiet.consumeChange(board.count, previous: &previous), "restored clipboard never enters history: \(scenario)")
         }

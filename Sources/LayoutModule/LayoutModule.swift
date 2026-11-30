@@ -35,12 +35,12 @@ public final class LayoutModule {
     private var hotkeyOK = false
     private var selection: LayoutSelection?
     private lazy var selectionPasteboard = SystemLayoutPasteboard()
-    private var unrestoredClipboard: LayoutSelection.Snapshot?
+    private var restorationFailed = false
     private var stopped = false
     public init(settings: PultSettings = .shared, hotkeys: HotkeyCenter = .shared) { self.settings = settings; self.hotkeys = hotkeys }
     public var status: String? {
         lock.lock(); defer { lock.unlock() }
-        if unrestoredClipboard != nil { return "Раскладка: не удалось восстановить буфер обмена" }
+        if restorationFailed { return "Раскладка: не удалось восстановить буфер обмена" }
         if let failure { return failure }
         if !hotkeyOK { return "Раскладка: сочетание регистра занято" }
         for language in LayoutLanguage.allCases where dictionaries[language] == nil { return "Нет словаря \(language.dictionary)" }
@@ -274,7 +274,7 @@ public final class LayoutModule {
         })
     }
     private func beginSelection(changeCase: Bool) {
-        guard unrestoredClipboard == nil else { return }
+        restorationFailed = false
         currentLanguage = LayoutTable.current()
         currentPID = target.pid
         let operation = eventQueue.begin(target: target)
@@ -285,9 +285,9 @@ public final class LayoutModule {
             guard let self, let table = self.table else { return }
             let transaction = LayoutSelection(board: self.selectionPasteboard)
             self.selection = transaction
-            transaction.onRestorationChange = { [weak self] snapshot in
+            transaction.onRestorationFailure = { [weak self] in
                 guard let self else { return }
-                self.lock.lock(); self.unrestoredClipboard = snapshot; self.lock.unlock()
+                self.lock.lock(); self.restorationFailed = true; self.lock.unlock()
                 self.onStatusChange?()
             }
             var outputLanguage: LayoutLanguage?
