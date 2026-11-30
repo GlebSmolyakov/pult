@@ -20,7 +20,7 @@ public final class LayoutModule {
     private var state = LayoutWordState()
     private var option = OptionGesture()
     private var eventQueue = LayoutEventQueue<CGEvent>()
-    private var target: LayoutEventTarget { LayoutEventTarget(pid: NSWorkspace.shared.frontmostApplication?.processIdentifier, generation: generation) }
+    private var target: LayoutEventTarget { LayoutEventTarget(pid: LayoutFrontmost.shared.pid, generation: generation) }
     private var pending: Bool { eventQueue.isPending }
     private var operation: Int { eventQueue.operation }
     private var generation = 0
@@ -48,6 +48,8 @@ public final class LayoutModule {
     }
     public func start() {
         do { table = try LayoutTable() } catch { failure = error.localizedDescription; return }
+        _ = LayoutTable.current()
+        LayoutFrontmost.shared.update()
         let available = NSSpellChecker.shared.availableLanguages
         for language in LayoutLanguage.allCases {
             dictionaries[language] = available.first { $0 == language.dictionary } ?? available.first { $0.hasPrefix(language.dictionary + "_") || $0.hasPrefix(language.dictionary + "-") }
@@ -66,8 +68,8 @@ public final class LayoutModule {
             self.lock.unlock()
             if self.recording { self.hotkeys.unregister(id: "layout.case") } else { self.refreshHotkey() }
         })
-        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.refresh() }
-        sourceObserver = DistributedNotificationCenter.default().addObserver(forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: nil) { [weak self] _ in
+        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in LayoutFrontmost.shared.update(); self?.refresh() }
+        sourceObserver = DistributedNotificationCenter.default().addObserver(forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             self.lock.lock(); defer { self.lock.unlock() }
             let language = LayoutTable.current()
@@ -182,7 +184,7 @@ public final class LayoutModule {
     }
     private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
         guard !recording, !IsSecureEventInputEnabled(), let language = LayoutTable.current(), let table else { invalidate(); return true }
-        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let pid = LayoutFrontmost.shared.pid
         if currentLanguage != language || currentPID != pid { invalidate(); currentLanguage = language; currentPID = pid }
         let flags = event.flags
         if type == .flagsChanged {
@@ -199,12 +201,12 @@ public final class LayoutModule {
         if code == 51 { state.backspace(); return true }
         if [49, 36, 48].contains(code) {
             let word = state.strokes
-            let canConvert = LayoutDecision.allowed(auto: auto, excluded: excludedIDs.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""), secure: false) && dictionaries.count == 2 && !state.blocked && word.count >= 2
+            let canConvert = LayoutDecision.allowed(auto: auto, excluded: excludedIDs.contains(LayoutFrontmost.shared.bundleID ?? ""), secure: false) && dictionaries.count == 2 && !state.blocked && word.count >= 2
             state.reset()
             if canConvert, let trigger = event.copy() {
                 let operation = eventQueue.begin(target: target, trigger: trigger)
                 let token = generation
-                let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                let pid = LayoutFrontmost.shared.pid
                 DispatchQueue.main.async { [weak self] in self?.decide(word, language: language, trigger: trigger, token: token, operation: operation, pid: pid) }
                 return false
             }
@@ -376,4 +378,18 @@ public final class LayoutModule {
         tapLoop = nil
         DispatchQueue.main.async { [weak self] in self?.onStatusChange?() }
     }
+}
+
+public final class LayoutFrontmost: @unchecked Sendable {
+    public static let shared = LayoutFrontmost()
+    private let lock = NSLock()
+    private var storedPID: pid_t?
+    private var storedBundleID: String?
+    public func update() {
+        guard Thread.isMainThread else { return }
+        let app = NSWorkspace.shared.frontmostApplication
+        lock.lock(); storedPID = app?.processIdentifier; storedBundleID = app?.bundleIdentifier; lock.unlock()
+    }
+    public var pid: pid_t? { lock.lock(); defer { lock.unlock() }; return storedPID }
+    public var bundleID: String? { lock.lock(); defer { lock.unlock() }; return storedBundleID }
 }

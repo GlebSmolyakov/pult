@@ -73,12 +73,28 @@ public final class LayoutTable {
         }.joined()
     }
     public static func current() -> LayoutLanguage? {
+        guard Thread.isMainThread else { return LayoutCurrentSource.shared.value }
+        let value = systemCurrent()
+        LayoutCurrentSource.shared.value = value
+        return value
+    }
+    private static func systemCurrent() -> LayoutLanguage? {
         guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
         return LayoutLanguage(rawValue: Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String)
     }
     @discardableResult public func select(_ language: LayoutLanguage) -> Bool {
         guard let source = sources[language] else { return false }
         return TISSelectInputSource(source) == noErr
+    }
+}
+
+public final class LayoutCurrentSource: @unchecked Sendable {
+    public static let shared = LayoutCurrentSource()
+    private let lock = NSLock()
+    private var stored: LayoutLanguage?
+    public var value: LayoutLanguage? {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); stored = newValue; lock.unlock() }
     }
 }
 
