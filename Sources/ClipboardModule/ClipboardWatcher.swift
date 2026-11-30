@@ -106,7 +106,7 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
     private func poll(synchronously: Bool) {
         guard (!pending || synchronously), !stopped else { return }
         let count = board.count
-        let changed = readState.observe(count, quiet: quiet) || (synchronously && !quiet.shouldSkip(count))
+        let changed = readState.observe(count, quiet: quiet)
         let due = now() - lastPrune >= 1
         guard changed || due else { return }
         let source = source()

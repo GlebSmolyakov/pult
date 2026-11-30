@@ -225,7 +225,7 @@ public final class ClipStore: @unchecked Sendable {
                 }
                 let archivedSecrets = favorite == nil ? Set<String>() : secretValues(clip.items.map(\.reps))
                 let storedSecrets: Set<String> = try favorite != nil ? existing.map { try secretValues(loadRepresentations(id: $0.id, now: -.infinity)) } ?? [] : []
-                let sameSecret = !archivedSecrets.isDisjoint(with: storedSecrets)
+                let sameSecret = !archivedSecrets.isEmpty && !storedSecrets.isEmpty
                 if let favorite, let existing, existing.used >= now {
                     let retainedSecret = !storedSecrets.isEmpty
                     let expires = retainedSecret ? (sameSecret ? min(existing.expires ?? existing.used + 3600, secretExpiry) : existing.expires) : nil

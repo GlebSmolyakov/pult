@@ -314,7 +314,7 @@ func copyLessSecretMergeChecks() throws {
     let token = "ghp_" + String(repeating: "m", count: 36)
     let otherToken = "ghp_" + String(repeating: "n", count: 36)
     for incomingNewer in [false, true] {
-        for retained in ["ordinary", "same secret", "different secret"] {
+        for retained in ["ordinary", "same secret", "different secret", "rewrapped secret"] {
             for pinned in [false, true] {
                 let root = FileManager.default.temporaryDirectory.appendingPathComponent("pult-copyless-\(UUID().uuidString).clarchive")
                 defer { try? FileManager.default.removeItem(at: root) }
@@ -324,9 +324,10 @@ func copyLessSecretMergeChecks() throws {
                 let newer = now - 10
                 let secretRep = Representation(type: "public.url", data: Data(("https://example.test/?token=" + token).utf8))
                 let differentRep = Representation(type: "public.url", data: Data(("https://example.test/?token=" + otherToken).utf8))
+                let rewrappedRep = Representation(type: "public.url", data: Data(("https://example.test/?token=" + token + "#details").utf8))
                 let ordinary = try require(classify(textSnapshot("same")))
                 let sensitive = try require(classify(textSnapshot("same", extras: [secretRep])))
-                let kept = retained == "ordinary" ? ordinary : retained == "same secret" ? sensitive : try require(classify(textSnapshot("same", extras: [differentRep])))
+                let kept = retained == "ordinary" ? ordinary : retained == "same secret" ? sensitive : try require(classify(textSnapshot("same", extras: [retained == "rewrapped secret" ? rewrappedRep : differentRep])))
                 let live = incomingNewer ? sensitive : kept
                 let archived = incomingNewer ? kept : sensitive
                 let id = try store.upsert(live, source: "test.live", now: incomingNewer ? older : newer)
@@ -337,13 +338,13 @@ func copyLessSecretMergeChecks() throws {
                     let row = try require(store.list().first)
                     check(report.imported == 1 && row.id == id && row.used == newer)
                     check(row.pinned == (retained == "ordinary"))
-                    let expires: Double? = retained == "ordinary" ? nil : retained == "same secret" ? older + 3600 : newer + 3600
-                    check(row.expires == expires, "expiry follows retained representations and the earlier occurrence of the same secret")
+                    let expires: Double? = retained == "ordinary" ? nil : older + 3600
+                    check(row.expires == expires, "two secret-bearing copies always keep the earlier expiry, including changed surrounding text")
                     check(row.source == (incomingNewer ? "test.copyless" : "test.live"))
                     check(try store.representations(id: id, now: now).flatMap { $0 }.count == kept.items.flatMap(\.reps).count)
                 }
                 try store.prune(now: now + 100, retentionDays: 30, maxItems: 2000)
-                check(try store.list().isEmpty == (retained == "same secret"))
+                check(try store.list().isEmpty == (retained != "ordinary"))
                 if retained == "ordinary" {
                     try store.prune(now: now + 100, retentionDays: 30, maxItems: 0, maxBytes: 0)
                     check(try store.list().map(\.id) == [id], "retained ordinary favorite survives count and byte pruning")
