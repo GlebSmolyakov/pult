@@ -1,0 +1,329 @@
+import AppKit
+import ClipboardModule
+import PultCore
+import CryptoKit
+import CoreText
+
+private enum FrameError: Error { case arguments, bitmap, image, timeout }
+
+private final class FrameDefaults: UserDefaults {
+    private var values: [String: Any] = [:]
+    override func object(forKey defaultName: String) -> Any? { values[defaultName] }
+    override func set(_ value: Any?, forKey defaultName: String) { values[defaultName] = value }
+    override func register(defaults registrationDictionary: [String: Any]) {
+        values.merge(registrationDictionary) { current, _ in current }
+    }
+    override func integer(forKey defaultName: String) -> Int { values[defaultName] as? Int ?? 0 }
+    override func bool(forKey defaultName: String) -> Bool { values[defaultName] as? Bool ?? false }
+    override func data(forKey defaultName: String) -> Data? { values[defaultName] as? Data }
+    override func stringArray(forKey defaultName: String) -> [String]? { values[defaultName] as? [String] }
+}
+
+@MainActor private func bitmap(size: CGSize, scale: CGFloat) throws -> NSBitmapImageRep {
+    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int((size.width * scale).rounded()), pixelsHigh: Int((size.height * scale).rounded()), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { throw FrameError.bitmap }
+    rep.size = size
+    return rep
+}
+
+@MainActor private func fixtureImage(size: CGSize, title: String) throws -> Data {
+    let rep = try bitmap(size: size, scale: 1)
+    guard let context = NSGraphicsContext(bitmapImageRep: rep) else { throw FrameError.bitmap }
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = context
+    NSGradient(starting: .systemTeal, ending: .systemIndigo)?.draw(in: CGRect(origin: .zero, size: size), angle: 35)
+    (title as NSString).draw(at: CGPoint(x: size.width * 0.08, y: size.height * 0.45), withAttributes: [.font: NSFont.systemFont(ofSize: max(14, size.width / 26), weight: .semibold), .foregroundColor: NSColor.white])
+    NSGraphicsContext.restoreGraphicsState()
+    guard let data = rep.representation(using: .png, properties: [:]) else { throw FrameError.image }
+    return data
+}
+
+@MainActor private func seedFrames(store: ClipStore) throws -> (image: Int64, secret: Int64) {
+    let now = Date().timeIntervalSince1970
+    let sources = ["com.apple.Safari", "ru.keepcoder.Telegram", "com.apple.finder", "com.apple.Terminal"]
+    let texts = [
+        "План на сегодня: проверить окно истории, поиск и предпросмотр.",
+        "Design review — clipboard history should stay within one third of the screen.",
+        "https://example.org/guide?utm_source=newsletter&utm_campaign=autumn&chapter=2#preview",
+        "func greeting(_ name: String) -> String {\n    return \"Привет, \\(name)!\"\n}\nprint(greeting(\"мир\"))",
+        "Встреча в 15:30. Обсудим макеты и договоримся о следующем шаге.",
+        String(repeating: "Длинная заметка: текст переносится и прокручивается внутри предпросмотра. English paragraph for the same note.\n\n", count: 45),
+        "https://example.com/docs/clipboard",
+        "Поиск по истории: макеты, заметки и ссылки доступны в одном окне.",
+        "Спасибо! Изменения посмотрю после обеда.",
+        "A short English message.",
+        String(repeating: "VeryLongWord", count: 70),
+        "Купить кофе, молоко и яблоки.",
+        "git diff --stat\nswift run PultChecks",
+        "https://example.net/article?utm_medium=chat&lang=ru",
+        "Заметки по проекту — версия 2\n• Размер окна\n• Прокрутка\n• Снимки",
+        "The quick brown fox jumps over the lazy dog.",
+        "Проверка Unicode: ёжик, café, 日本語, 🧭.",
+        "Адрес: Калининград, учебная улица, 12.",
+        "Release checklist: build, review, verify.",
+        "Ещё одна короткая запись.",
+        "С уважением, команда проекта."
+    ]
+    func insert(_ reps: [Representation], index: Int) throws -> Int64 {
+        guard let clip = classify(Snapshot(items: [SnapshotItem(reps: reps)], sourceBundleID: sources[index % sources.count])) else { throw FrameError.image }
+        let morning = Calendar.current.date(bySettingHour: 9, minute: 12, second: 0, of: Date(timeIntervalSince1970: now))!.timeIntervalSince1970
+        return try store.upsert(clip, source: sources[index % sources.count], now: index == 6 ? morning : now - Double(index * 90))
+    }
+    for (index, text) in texts.enumerated() {
+        let id = try insert([Representation(type: "public.utf8-plain-text", data: Data(text.utf8))], index: index)
+        if index < 3 { try store.setPinned(id: id, true) }
+    }
+    let image = try insert([Representation(type: "public.png", data: fixtureImage(size: CGSize(width: 3456, height: 2234), title: "Пульт · 3456 × 2234"))], index: 21)
+    _ = try insert([Representation(type: "public.png", data: fixtureImage(size: CGSize(width: 180, height: 120), title: "Мини"))], index: 22)
+    let fileItems = ["file:///Synthetic/Projects/Brief.pdf", "file:///Synthetic/Projects/Notes.txt"].map { SnapshotItem(reps: [Representation(type: "public.file-url", data: Data($0.utf8))]) }
+    guard let files = classify(Snapshot(items: fileItems, sourceBundleID: "com.apple.finder")) else { throw FrameError.image }
+    try store.upsert(files, source: "com.apple.finder", now: now - 23 * 90)
+    let secret = try insert([Representation(type: "public.utf8-plain-text", data: Data(("glpat-" + String(repeating: "a", count: 20)).utf8))], index: 24)
+    for (title, text) in [("Ответ клиенту", "Спасибо за сообщение! Вернёмся с ответом сегодня."), ("Подпись", "С уважением, Лев\nКоманда проекта"), ("Встреча", "Добрый день! Предлагаю встречу завтра в 15:30.")] {
+        try store.saveSnippet(title: title, text: text, hotkey: nil)
+    }
+    return (image, secret)
+}
+
+@MainActor private final class ScreenCanvas: NSView {
+    let panelImage: NSImage
+    let panelFrame: CGRect
+    init(size: CGSize, image: NSImage, panelFrame: CGRect) {
+        self.panelImage = image
+        self.panelFrame = panelFrame
+        super.init(frame: CGRect(origin: .zero, size: size))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    private var labels: [(String, CGRect)] {
+        let editor = bounds.insetBy(dx: bounds.width * 0.12, dy: bounds.height * 0.14)
+        let title = ("Новое письмо", CGRect(x: editor.minX + 20, y: editor.maxY - 25, width: editor.width - 40, height: 18))
+        return [title] + ["Кому: team@example.org", "Тема: Проверка истории буфера", "Добрый день!"].enumerated().map { index, text in
+            (text, CGRect(x: editor.minX + 28, y: editor.maxY - 65 - CGFloat(index) * 34, width: editor.width - 56, height: 20))
+        }
+    }
+    var visibleBackgroundTexts: [String] { labels.filter { !$0.1.intersects(panelFrame) }.map { $0.0 } }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(calibratedWhite: 0.48, alpha: 1).setFill()
+        bounds.fill()
+        let editor = bounds.insetBy(dx: bounds.width * 0.12, dy: bounds.height * 0.14)
+        NSColor.textBackgroundColor.setFill()
+        NSBezierPath(roundedRect: editor, xRadius: 10, yRadius: 10).fill()
+        NSColor.windowBackgroundColor.setFill()
+        CGRect(x: editor.minX, y: editor.maxY - 34, width: editor.width, height: 34).fill()
+        for (text, rect) in labels {
+            (text as NSString).draw(in: rect, withAttributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.textColor])
+        }
+        NSColor.separatorColor.setStroke()
+        let fields = NSBezierPath()
+        for offset in [70.0, 104.0] {
+            fields.move(to: NSPoint(x: editor.minX + 20, y: editor.maxY - offset))
+            fields.line(to: NSPoint(x: editor.maxX - 20, y: editor.maxY - offset))
+        }
+        fields.stroke()
+        let body = labels.last!
+        let textWidth = (body.0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 14)]).width
+        NSColor.textColor.setFill()
+        CGRect(x: body.1.minX + textWidth + 2, y: body.1.minY + 2, width: 1, height: 16).fill()
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+        shadow.shadowBlurRadius = 18
+        shadow.shadowOffset = CGSize(width: 0, height: -5)
+        shadow.set()
+        panelImage.draw(in: panelFrame)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}
+
+@MainActor enum FrameRendering {
+    static func run(arguments: [String]) throws {
+        guard arguments.count >= 2, arguments[0] == "--render-frames" else { throw FrameError.arguments }
+        let folder = URL(fileURLWithPath: arguments[1], isDirectory: true)
+        var screen = CGSize(width: 1728, height: 1117)
+        var appearanceName: NSAppearance.Name = .aqua
+        var index = 2
+        while index < arguments.count {
+            guard index + 1 < arguments.count else { throw FrameError.arguments }
+            switch arguments[index] {
+            case "--screen":
+                let sides = arguments[index + 1].split(separator: "x")
+                guard sides.count == 2, let width = Double(sides[0]), let height = Double(sides[1]), width.isFinite, height.isFinite, (640...8192).contains(width), (480...8192).contains(height) else { throw FrameError.arguments }
+                screen = CGSize(width: width, height: height)
+            case "--appearance":
+                guard ["light", "dark"].contains(arguments[index + 1]) else { throw FrameError.arguments }
+                appearanceName = arguments[index + 1] == "dark" ? .darkAqua : .aqua
+            default: throw FrameError.arguments
+            }
+            index += 2
+        }
+        guard let appearance = NSAppearance(named: appearanceName) else { throw FrameError.arguments }
+        NSApp.appearance = appearance
+        let key = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        let store = try ClipStore(path: ":memory:", cipher: HistoryCipher(key: key))
+        let fixture = try seedFrames(store: store)
+        let settings = PultSettings(defaults: FrameDefaults())
+        let clipboard = ClipboardModule(settings: settings, store: store, allowsGlobalHotkeys: false, observesPasteboard: false)
+        let model = clipboard.model
+        model.records = try store.list()
+        model.snippets = try store.snippets()
+        let visible = CGRect(x: 0, y: 0, width: screen.width, height: screen.height - 25)
+        let rendering = HistoryPanelRendering(model: model, visibleFrame: visible, destinationName: "Почта", destinationBundleID: "com.apple.mail")
+        rendering.window.appearance = appearance
+        guard let content = rendering.window.contentView else { throw FrameError.bitmap }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var texts: [String: [String]] = [:]
+        func capture(_ name: String, view: NSView = content) throws -> NSImage {
+            let deadline = Date().addingTimeInterval(5)
+            repeat {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+                view.layoutSubtreeIfNeeded()
+                view.displayIfNeeded()
+            } while !rendering.isReady && Date() < deadline
+            guard rendering.isReady else { throw FrameError.timeout }
+            view.displayIfNeeded()
+            let rep = try bitmap(size: view.bounds.size, scale: 2)
+            view.effectiveAppearance.performAsCurrentDrawingAppearance {
+                view.cacheDisplay(in: view.bounds, to: rep)
+            }
+            guard let data = rep.representation(using: .png, properties: [:]) else { throw FrameError.image }
+            try data.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
+            texts[name] = visibleTexts(view)
+            let image = NSImage(size: view.bounds.size)
+            image.addRepresentation(rep)
+            return image
+        }
+        _ = try capture("01-open")
+        rendering.select(ids: [fixture.image])
+        _ = try capture("02-image")
+        rendering.search("истории")
+        _ = try capture("03-search")
+        rendering.search("")
+        rendering.select(ids: [fixture.secret])
+        _ = try capture("04-secret")
+        rendering.select(ids: Array(model.filtered.prefix(3).map(\.id)))
+        _ = try capture("05-multiselect")
+        rendering.search("ответ")
+        _ = try capture("06-snippets")
+        let records = model.records
+        model.records = []
+        rendering.search("")
+        _ = try capture("07-empty")
+        model.records = records
+        rendering.search("несуществующий-запрос-947")
+        _ = try capture("08-notfound")
+        let settingsWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 620), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        settingsWindow.isReleasedWhenClosed = false
+        settingsWindow.title = "Настройки Пульта"
+        settingsWindow.appearance = appearance
+        let settingsView = SettingsView(settings: settings, clipboard: clipboard)
+        settingsWindow.contentView = settingsView
+        for tab in settingsView.tabs.tabViewItems {
+            settingsView.tabs.selectTabViewItem(tab)
+            _ = try capture("09-settings-" + (tab.identifier as? String ?? tab.label), view: settingsView.superview ?? settingsView)
+        }
+        rendering.search("")
+        rendering.select(ids: [model.filtered[0].id])
+        let panelImage = try capture("10-panel")
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("10-panel.png"))
+        let panelTexts = texts.removeValue(forKey: "10-panel") ?? []
+        let canvas = ScreenCanvas(size: screen, image: panelImage, panelFrame: rendering.window.frame)
+        canvas.appearance = appearance
+        _ = try capture("10-onscreen", view: canvas)
+        texts["10-onscreen"] = canvas.visibleBackgroundTexts + panelTexts
+        rendering.select(ids: [model.filtered.first(where: \.pinned)!.id])
+        _ = try capture("11-pinned")
+        let menuDelegate = AppDelegate(settings: settings)
+        let menu = "Контекстное меню строки\n" + describeMenu(rendering.rowMenu()) + "\nМеню Пульта\n" + describeMenu(menuDelegate.menuForRendering(settings: settings))
+        try menu.write(to: folder.appendingPathComponent("menu.txt"), atomically: true, encoding: .utf8)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try encoder.encode(texts).write(to: folder.appendingPathComponent("texts.json"), options: .atomic)
+    }
+
+    private static func describeMenu(_ menu: NSMenu?) -> String {
+        (menu?.items ?? []).map { item in
+            if item.isSeparatorItem { return "—" }
+            let flags = item.keyEquivalentModifierMask
+            let keys = (flags.contains(.control) ? "⌃" : "") + (flags.contains(.option) ? "⌥" : "") + (flags.contains(.shift) ? "⇧" : "") + (flags.contains(.command) ? "⌘" : "")
+            let key = item.keyEquivalent == "\r" ? "↩" : item.keyEquivalent.uppercased()
+            return item.title + (key.isEmpty ? "" : "\t" + keys + key)
+        }.joined(separator: "\n") + "\n"
+    }
+
+    private static func displayedText(_ field: NSTextField) -> String {
+        let storage = NSTextStorage(attributedString: field.attributedStringValue)
+        let full = NSRange(location: 0, length: storage.length)
+        storage.addAttribute(.font, value: field.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize), range: full)
+        if field.lineBreakMode == .byTruncatingMiddle {
+            let marker = NSAttributedString.Key("PultTruncationToken")
+            let token = NSAttributedString(string: "…", attributes: [.font: field.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize), marker: true])
+            let line = CTLineCreateWithAttributedString(storage)
+            let width = field.cell?.drawingRect(forBounds: field.bounds).width ?? field.bounds.width
+            guard let truncated = CTLineCreateTruncatedLine(line, Double(width), .middle, CTLineCreateWithAttributedString(token)) else { return "" }
+            return (CTLineGetGlyphRuns(truncated) as? [CTRun] ?? []).map { run in
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                if attributes[marker.rawValue] != nil { return "…" }
+                let range = CTRunGetStringRange(run)
+                return (storage.string as NSString).substring(with: NSRange(location: range.location, length: range.length))
+            }.joined()
+        }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = field.lineBreakMode
+        storage.addAttribute(.paragraphStyle, value: paragraph, range: full)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: field.cell?.drawingRect(forBounds: field.bounds).size ?? field.bounds.size)
+        container.lineFragmentPadding = 0
+        container.maximumNumberOfLines = field.cell?.wraps == true ? field.maximumNumberOfLines : 1
+        container.lineBreakMode = field.lineBreakMode
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        let glyphs = layout.glyphRange(for: container)
+        var lines: [String] = []
+        layout.enumerateLineFragments(forGlyphRange: glyphs) { _, _, _, range, _ in
+            let truncated = layout.truncatedGlyphRange(inLineFragmentForGlyphAt: range.location)
+            let visible = truncated.location == NSNotFound ? range : NSRange(location: range.location, length: max(0, truncated.location - range.location))
+            let characters = layout.characterRange(forGlyphRange: visible, actualGlyphRange: nil)
+            var line = (storage.string as NSString).substring(with: characters)
+            if truncated.location != NSNotFound {
+                line += "…"
+                let suffixStart = max(range.location, NSMaxRange(truncated))
+                if suffixStart < NSMaxRange(range) {
+                    let suffix = layout.characterRange(forGlyphRange: NSRange(location: suffixStart, length: NSMaxRange(range) - suffixStart), actualGlyphRange: nil)
+                    line += (storage.string as NSString).substring(with: suffix)
+                }
+            }
+            lines.append(line)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func visibleTexts(_ root: NSView) -> [String] {
+        var result: [String] = []
+        func visit(_ view: NSView) {
+            guard !view.isHidden, !view.visibleRect.isEmpty else { return }
+            var visible = view.bounds
+            var ancestor = view
+            while ancestor !== root, let parent = ancestor.superview {
+                visible = parent.convert(visible, from: ancestor).intersection(parent.bounds)
+                guard !visible.isEmpty else { return }
+                ancestor = parent
+            }
+            if let tabs = view as? NSTabView { result += tabs.tabViewItems.map(\.label) }
+            if let button = view as? NSButton {
+                if button.imagePosition != .imageOnly, !button.title.isEmpty, button.title != "Button" { result.append(button.title) }
+                return
+            }
+            if let field = view as? NSTextField {
+                let text = field.stringValue.isEmpty ? field.placeholderString ?? "" : displayedText(field)
+                if !text.isEmpty { result.append(text) }
+            } else if let text = view as? NSTextView, let layout = text.layoutManager, let container = text.textContainer {
+                let glyphs = layout.glyphRange(forBoundingRect: text.visibleRect, in: container)
+                let range = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+                let value = (text.string as NSString).substring(with: range)
+                if !value.isEmpty { result.append(value) }
+            }
+            view.subviews.forEach(visit)
+        }
+        visit(root)
+        return result
+    }
+}

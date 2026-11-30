@@ -12,7 +12,7 @@ import os
     private var hotkeyStateItem: NSMenuItem?
     private var statusItem: NSStatusItem?
     private var clipboard: ClipboardModule?
-    private let settings = PultSettings.shared
+    private let settings: PultSettings
     private var settingsWindow: NSWindow?
     private var settingsObserver: NSObjectProtocol?
     private var recordingObserver: NSObjectProtocol?
@@ -21,6 +21,11 @@ import os
     private var historyItem: NSMenuItem?
     private var pauseItem: NSMenuItem?
     private var loginItem: NSMenuItem?
+
+    init(settings: PultSettings = .shared) {
+        self.settings = settings
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
@@ -31,6 +36,7 @@ import os
             let clipboard = ClipboardModule(settings: settings, store: store)
             self.clipboard = clipboard
             clipboard.onStatusChange = { [weak self] in self?.updateMenu() }
+            clipboard.onCreateSnippet = { [weak self] draft in self?.openSettings(draft: draft) }
             clipboard.start()
         } catch {
             if recordingFailure == nil { recordingFailure = "Буфер: запись остановлена — ошибка базы" }
@@ -78,6 +84,21 @@ import os
         hotkeyState.isEnabled = false
         menu.addItem(hotkeyState)
         hotkeyStateItem = hotkeyState
+        populateCommands(menu)
+        item.menu = menu
+        statusItem = item
+        updateMenu()
+    }
+
+    func menuForRendering(settings: PultSettings) -> NSMenu {
+        let menu = NSMenu()
+        populateCommands(menu)
+        historyItem?.keyEquivalent = settings.clipboardHotkey.menuKeyEquivalent
+        historyItem?.keyEquivalentModifierMask = settings.clipboardHotkey.menuModifierFlags
+        return menu
+    }
+
+    private func populateCommands(_ menu: NSMenu) {
         historyItem = add("История буфера", action: #selector(showHistory), to: menu)
         pauseItem = add("Пауза записи", action: #selector(togglePause), to: menu)
         add("Очистить историю…", action: #selector(clearHistory), to: menu)
@@ -85,9 +106,6 @@ import os
         loginItem = add("Запускать при входе", action: #selector(toggleLogin), to: menu)
         menu.addItem(.separator())
         add("Выход", action: #selector(quit), to: menu)
-        item.menu = menu
-        statusItem = item
-        updateMenu()
     }
 
     @discardableResult private func add(_ title: String, action: Selector, to menu: NSMenu) -> NSMenuItem {
@@ -144,6 +162,10 @@ import os
     }
 
     @objc private func showSettings() {
+        openSettings()
+    }
+
+    private func openSettings(draft: SnippetDraft? = nil) {
         if settingsWindow == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 620), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
             window.title = "Настройки Пульта"
@@ -152,6 +174,7 @@ import os
             window.center()
             settingsWindow = window
         }
+        if let draft { (settingsWindow?.contentView as? SettingsView)?.createSnippet(draft) }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
     }

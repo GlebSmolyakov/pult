@@ -169,20 +169,27 @@ import Carbon.HIToolbox
 }
 
 @MainActor final class SettingsView: NSView {
+    let tabs = NSTabView()
+    private let snippetSettings: SnippetSettingsView
+
     init(settings: PultSettings, clipboard: ClipboardModule?) {
+        snippetSettings = SnippetSettingsView(clipboard: clipboard)
         super.init(frame: NSRect(x: 0, y: 0, width: 640, height: 620))
-        let tabs = NSTabView()
         let general = NSTabViewItem(identifier: "general")
         general.label = "Общие"
         general.view = GeneralSettingsView(settings: settings)
         let snippets = NSTabViewItem(identifier: "snippets")
-        snippets.label = "Сниппеты"
-        snippets.view = SnippetSettingsView(clipboard: clipboard)
+        snippets.label = "Шаблоны"
+        snippets.view = snippetSettings
         tabs.addTabViewItem(general)
         tabs.addTabViewItem(snippets)
         tabs.translatesAutoresizingMaskIntoConstraints = false
         addSubview(tabs)
         NSLayoutConstraint.activate([tabs.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), tabs.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12), tabs.topAnchor.constraint(equalTo: topAnchor, constant: 12), tabs.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12)])
+    }
+    func createSnippet(_ draft: SnippetDraft) {
+        tabs.selectTabViewItem(withIdentifier: "snippets")
+        snippetSettings.createSnippet(draft)
     }
     required init?(coder: NSCoder) { fatalError() }
 }
@@ -266,7 +273,7 @@ import Carbon.HIToolbox
         add.isEnabled = clipboard != nil
         remove.isEnabled = clipboard != nil
         recorder.isEnabled = clipboard != nil
-        if clipboard == nil { errorLabel.stringValue = "Сниппеты недоступны: история не открыта." }
+        if clipboard == nil { errorLabel.stringValue = "Шаблоны недоступны: история не открыта." }
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
@@ -290,6 +297,12 @@ import Carbon.HIToolbox
         recorder.combo = nil
         errorLabel.stringValue = ""
         window?.makeFirstResponder(titleField)
+    }
+    func createSnippet(_ draft: SnippetDraft) {
+        guard saveButton.isEnabled else { return }
+        newSnippet()
+        titleField.stringValue = draft.title
+        setEditorText(draft.text)
     }
     private func setEditorText(_ text: String) {
         hiddenText = secretKind(text: text) == nil ? nil : text

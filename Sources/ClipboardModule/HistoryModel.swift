@@ -21,6 +21,7 @@ import os
     private let thumbnails = NSCache<NSString, NSImage>()
     private let failedThumbnails = NSCache<NSString, NSNumber>()
     private var thumbnailRequests = Set<String>()
+    var thumbnailsPending: Bool { !thumbnailRequests.isEmpty }
 
     public init(store: ClipStore, workQueue: DispatchQueue = DispatchQueue(label: "local.pult.clipboard.work", qos: .userInitiated)) {
         self.store = store

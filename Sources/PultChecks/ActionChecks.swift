@@ -25,9 +25,10 @@ func actionChecks() throws {
         expectEqual(cleanedLinks("https://e.test/?utm_source=x" + ending), "https://e.test/")
         expectEqual(cleanedLinks("https://e.test/?keep=x" + ending + "&utm_source=y#f" + ending), "https://e.test/?keep=x" + ending + "#f" + ending)
     }
-    expectEqual(secretPreview(text: "sk-secret-value", expires: 160, now: 100), "sk-s•••\nудалится через 1 мин")
-    expectEqual(secretPreview(text: "abc", expires: 161, now: 100), "abc•••\nудалится через 2 мин")
-    expectEqual(secretPreview(text: "secret", expires: 90, now: 100), "secr•••\nудалится через 0 мин")
+    expectEqual(secretPreview(text: "sk-secret-value", expires: 160, now: 100), "Ключ доступа скрыт — вставится целиком\nУдалится из истории через 1 мин")
+    expectEqual(secretPreview(text: "abc", expires: 161, now: 100), "Ключ доступа скрыт — вставится целиком\nУдалится из истории через 2 мин")
+    expectEqual(secretPreview(text: "secret", expires: 90, now: 100), "Ключ доступа скрыт — вставится целиком\nУдалится из истории через 0 мин")
+    expectEqual(secretPreview(text: "glpat-" + String(repeating: "a", count: 20), expires: 1540, now: 100), "Ключ доступа скрыт — вставится целиком\nУдалится из истории через 24 мин")
 }
 
 func snippetChecks() throws {

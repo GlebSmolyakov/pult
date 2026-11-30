@@ -14,7 +14,8 @@ private struct PasteRequest: Sendable {
 @MainActor public final class ClipboardModule {
     public let model: HistoryModel
     private let settings: PultSettings
-    private let watcher: ClipboardWatcher
+    private let allowsGlobalHotkeys: Bool
+    private let watcher: ClipboardWatcher?
     private var snippetHotkeyIDs: [String] = []
     private var recordingObserver: NSObjectProtocol?
     private var recordingHotkey = false
@@ -23,22 +24,24 @@ private struct PasteRequest: Sendable {
     private let actionQueue = DispatchQueue(label: "local.pult.clipboard.actions", qos: .userInitiated)
     public private(set) var recordingStopped = false
     public var onStatusChange: (() -> Void)?
+    public var onCreateSnippet: ((SnippetDraft) -> Void)?
     private var panel: HistoryPanel?
     private var settingsObserver: NSObjectProtocol?
     private let logger = Logger(subsystem: "local.pult", category: "clipboard")
 
-    public init(settings: PultSettings = .shared, store: ClipStore) {
+    public init(settings: PultSettings = .shared, store: ClipStore, allowsGlobalHotkeys: Bool = true, observesPasteboard: Bool = true) {
+        self.allowsGlobalHotkeys = allowsGlobalHotkeys
         self.settings = settings
         let model = HistoryModel(store: store)
         self.model = model
-        watcher = ClipboardWatcher(settings: settings, model: model)
+        watcher = observesPasteboard ? ClipboardWatcher(settings: settings, model: model) : nil
         let failure: () -> Void = { [weak self] in
             self?.recordingStopped = true
-            self?.watcher.stop()
+            self?.watcher?.stop()
             self?.onStatusChange?()
         }
         model.onSnippetsChange = { [weak self] in self?.registerSnippetHotkeys() }
-        watcher.onFailure = failure
+        watcher?.onFailure = failure
         model.onFailure = failure
     }
 
@@ -49,7 +52,7 @@ private struct PasteRequest: Sendable {
             let recording = notification.userInfo?["recording"] as? Bool ?? false
             MainActor.assumeIsolated { self?.recordingHotkey = recording; self?.registerSnippetHotkeys() }
         }
-        watcher.start()
+        watcher?.start()
         prune()
         settingsObserver = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] notification in
             let key = notification.userInfo?["key"] as? String
@@ -72,10 +75,12 @@ private struct PasteRequest: Sendable {
     }
 
     public func showHistory() {
-        targetPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let target = NSWorkspace.shared.frontmostApplication
+        targetPID = target?.processIdentifier
         if panel == nil {
-            panel = HistoryPanel(model: model, paste: { [weak self] selection, textOnly in self?.paste(selection, textOnly: textOnly) }, snippet: { [weak self] snippet in self?.pasteSnippet(snippet, expectedPID: self?.targetPID) }, action: { [weak self] action, record in self?.perform(action, record: record) })
+            panel = HistoryPanel(model: model, paste: { [weak self] selection, textOnly in self?.paste(selection, textOnly: textOnly) }, snippet: { [weak self] snippet in self?.pasteSnippet(snippet, expectedPID: self?.targetPID) }, action: { [weak self] action, record in self?.perform(action, record: record) }, createSnippet: { [weak self] draft in self?.onCreateSnippet?(draft) })
         }
+        panel?.setPasteDestination(name: target?.localizedName, bundleID: target?.bundleIdentifier, icon: target?.icon)
         model.reload()
         panel?.show()
     }
@@ -99,6 +104,7 @@ private struct PasteRequest: Sendable {
     private func paste(_ selection: [HistorySelection], textOnly: Bool) {
         guard !selection.isEmpty else { return }
         let records = selection.compactMap { value -> ClipRecord? in if case .clip(let record) = value { return record }; return nil }
+        guard !textOnly || !records.contains(where: { $0.kind == .image }) else { return }
         let request = request(records: records, pid: targetPID)
         panel?.orderOut(nil)
         let store = model.store
@@ -112,7 +118,7 @@ private struct PasteRequest: Sendable {
                     case .clip(let record):
                         let items = try store.representations(id: record.id)
                         if items.isEmpty { missing = true }
-                        if selection.count == 1 && (!textOnly || record.kind == .image) { output = items }
+                        if selection.count == 1 && !textOnly { output = items }
                         else { texts.append(plainTextForPaste(kind: record.kind, text: record.text, items: items)) }
                     case .snippet(let snippet): texts.append(snippet.text)
                     }
@@ -231,6 +237,7 @@ private struct PasteRequest: Sendable {
     }
 
     public func registerSnippetHotkeys() {
+        guard allowsGlobalHotkeys else { return }
         for id in snippetHotkeyIDs { HotkeyCenter.shared.unregister(id: id) }
         snippetHotkeyIDs.removeAll()
         snippetHotkeyErrors.removeAll()

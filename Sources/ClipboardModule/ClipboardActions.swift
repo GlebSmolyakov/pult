@@ -43,7 +43,7 @@ public func cleanedLinks(_ text: String) -> String {
 public func joinedTexts(_ texts: [String]) -> String { texts.joined(separator: "\n") }
 
 public func secretPreview(text: String, expires: Double, now: Double = Date().timeIntervalSince1970) -> String {
-    String(text.prefix(4)) + "•••\nудалится через \(max(0, Int(ceil((expires - now) / 60)))) мин"
+    "Ключ доступа скрыт — вставится целиком\nУдалится из истории через \(max(0, Int(ceil((expires - now) / 60)))) мин"
 }
 
 public struct Snippet: Identifiable, Equatable, Sendable {
@@ -52,6 +52,17 @@ public struct Snippet: Identifiable, Equatable, Sendable {
     public let text: String
     public let hotkey: KeyCombo?
     public let created: Double
+}
+
+public struct SnippetDraft: Equatable, Sendable {
+    public let title: String
+    public let text: String
+
+    public init?(record: ClipRecord) {
+        guard record.kind == .text || record.kind == .url, record.expires == nil, secretKind(text: record.text) == nil else { return nil }
+        title = String(record.text.prefix(40))
+        text = record.text
+    }
 }
 
 public func snippetHotkeyConflicts(_ combo: KeyCombo?, excluding id: Int64?, snippets: [Snippet], historyHotkey: KeyCombo?) -> Bool {
