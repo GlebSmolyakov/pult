@@ -292,7 +292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem(title: "Выход", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
         statusItem = item
-        report("START pid=\(getpid()) args=\(CommandLine.arguments.dropFirst().joined(separator: " "))")
+        report("START build=2 pid=\(getpid()) args=\(CommandLine.arguments.dropFirst().joined(separator: " "))")
         let finish = { report("DONE"); NSApp.terminate(nil) }
         switch phaseArgument() {
         case "passive": passivePhase(done: finish)
