@@ -20,7 +20,7 @@ private final class FrameDefaults: UserDefaults {
 }
 
 @MainActor private func bitmap(size: CGSize, scale: CGFloat) throws -> NSBitmapImageRep {
-    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int((size.width * scale).rounded()), pixelsHigh: Int((size.height * scale).rounded()), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { throw FrameError.bitmap }
+    guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int((size.width * scale).rounded()), pixelsHigh: Int((size.height * scale).rounded()), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0), let rep = bitmap.retagging(with: .sRGB) else { throw FrameError.bitmap }
     rep.size = size
     return rep
 }
@@ -39,7 +39,7 @@ private final class FrameDefaults: UserDefaults {
 
 @MainActor private func seedFrames(store: ClipStore) throws -> (image: Int64, secret: Int64) {
     let now = Date().timeIntervalSince1970
-    let sources = ["com.apple.Safari", "ru.keepcoder.Telegram", "com.apple.finder", "com.apple.Terminal"]
+    let sources = ["com.apple.Safari", "com.apple.mail", "com.apple.finder", "com.apple.Terminal"]
     let texts = [
         "План на сегодня: проверить окно истории, поиск и предпросмотр.",
         "Design review — clipboard history should stay within one third of the screen.",
@@ -85,10 +85,8 @@ private final class FrameDefaults: UserDefaults {
 }
 
 @MainActor private final class ScreenCanvas: NSView {
-    let panelImage: NSImage
     let panelFrame: CGRect
-    init(size: CGSize, image: NSImage, panelFrame: CGRect) {
-        self.panelImage = image
+    init(size: CGSize, panelFrame: CGRect) {
         self.panelFrame = panelFrame
         super.init(frame: CGRect(origin: .zero, size: size))
     }
@@ -124,12 +122,17 @@ private final class FrameDefaults: UserDefaults {
         NSColor.textColor.setFill()
         CGRect(x: body.1.minX + textWidth + 2, y: body.1.minY + 2, width: 1, height: 16).fill()
         NSGraphicsContext.saveGraphicsState()
+        let outside = NSBezierPath(rect: bounds)
+        outside.append(NSBezierPath(roundedRect: panelFrame, xRadius: 16, yRadius: 16))
+        outside.windingRule = .evenOdd
+        outside.addClip()
         let shadow = NSShadow()
         shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
         shadow.shadowBlurRadius = 18
         shadow.shadowOffset = CGSize(width: 0, height: -5)
         shadow.set()
-        panelImage.draw(in: panelFrame)
+        NSColor.windowBackgroundColor.setFill()
+        NSBezierPath(roundedRect: panelFrame, xRadius: 16, yRadius: 16).fill()
         NSGraphicsContext.restoreGraphicsState()
     }
 }
@@ -169,6 +172,20 @@ private final class FrameDefaults: UserDefaults {
         let rendering = HistoryPanelRendering(model: model, visibleFrame: visible, destinationName: "Почта", destinationBundleID: "com.apple.mail")
         rendering.window.appearance = appearance
         guard let content = rendering.window.contentView else { throw FrameError.bitmap }
+        let panelFrame = rendering.window.frame
+        let canvas = ScreenCanvas(size: screen, panelFrame: panelFrame)
+        canvas.appearance = appearance
+        content.removeFromSuperview()
+        rendering.window.contentView = canvas
+        rendering.window.setContentSize(screen)
+        content.frame = panelFrame
+        content.autoresizingMask = []
+        canvas.addSubview(content)
+        func setRenderingMaterial(_ view: NSView) {
+            (view as? NSVisualEffectView)?.blendingMode = .withinWindow
+            view.subviews.forEach(setRenderingMaterial)
+        }
+        setRenderingMaterial(content)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var texts: [String: [String]] = [:]
         func capture(_ name: String, view: NSView = content) throws -> NSImage {
@@ -179,16 +196,34 @@ private final class FrameDefaults: UserDefaults {
                 view.displayIfNeeded()
             } while !rendering.isReady && Date() < deadline
             guard rendering.isReady else { throw FrameError.timeout }
-            view.displayIfNeeded()
-            let rep = try bitmap(size: view.bounds.size, scale: 2)
-            view.effectiveAppearance.performAsCurrentDrawingAppearance {
-                view.cacheDisplay(in: view.bounds, to: rep)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            canvas.layoutSubtreeIfNeeded()
+            func invalidate(_ view: NSView) {
+                view.needsDisplay = true
+                view.subviews.forEach(invalidate)
             }
-            guard let data = rep.representation(using: .png, properties: [:]) else { throw FrameError.image }
+            invalidate(canvas)
+            canvas.displayIfNeeded()
+            view.displayIfNeeded()
+            let isPanel = view === content
+            let captureView = isPanel ? canvas : view
+            let captureRect = isPanel ? panelFrame : view.bounds
+            let rep = try bitmap(size: captureView.bounds.size, scale: 2)
+            view.effectiveAppearance.performAsCurrentDrawingAppearance {
+                captureView.cacheDisplay(in: captureView.bounds, to: rep)
+            }
+            let output: NSBitmapImageRep
+            if isPanel {
+                let rect = CGRect(x: captureRect.minX * 2, y: (canvas.bounds.maxY - captureRect.maxY) * 2, width: captureRect.width * 2, height: captureRect.height * 2)
+                guard let cropped = rep.cgImage?.cropping(to: rect) else { throw FrameError.image }
+                output = NSBitmapImageRep(cgImage: cropped)
+                output.size = captureRect.size
+            } else { output = rep }
+            guard let data = output.representation(using: .png, properties: [:]) else { throw FrameError.image }
             try data.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
             texts[name] = visibleTexts(view)
-            let image = NSImage(size: view.bounds.size)
-            image.addRepresentation(rep)
+            let image = NSImage(size: captureRect.size)
+            image.addRepresentation(output)
             return image
         }
         _ = try capture("01-open")
@@ -222,13 +257,8 @@ private final class FrameDefaults: UserDefaults {
         }
         rendering.search("")
         rendering.select(ids: [model.filtered[0].id])
-        let panelImage = try capture("10-panel")
-        try FileManager.default.removeItem(at: folder.appendingPathComponent("10-panel.png"))
-        let panelTexts = texts.removeValue(forKey: "10-panel") ?? []
-        let canvas = ScreenCanvas(size: screen, image: panelImage, panelFrame: rendering.window.frame)
-        canvas.appearance = appearance
         _ = try capture("10-onscreen", view: canvas)
-        texts["10-onscreen"] = canvas.visibleBackgroundTexts + panelTexts
+        texts["10-onscreen"] = canvas.visibleBackgroundTexts + visibleTexts(content)
         rendering.select(ids: [model.filtered.first(where: \.pinned)!.id])
         _ = try capture("11-pinned")
         let menuDelegate = AppDelegate(settings: settings)
