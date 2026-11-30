@@ -52,15 +52,15 @@ import os
         }
     }
 
-    public func reloadSnippets() {
+    public func reloadSnippets(completion: (() -> Void)? = nil) {
         let store = store
         workQueue.async { [weak self] in
             do {
                 let snippets = try store.snippets()
-                DispatchQueue.main.async { self?.snippets = snippets }
+                DispatchQueue.main.async { self?.snippets = snippets; completion?() }
             } catch {
                 self?.logStoreFailure()
-                DispatchQueue.main.async { self?.onFailure?() }
+                DispatchQueue.main.async { self?.onFailure?(); completion?() }
             }
         }
     }

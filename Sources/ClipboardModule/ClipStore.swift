@@ -198,13 +198,7 @@ public final class ClipStore: @unchecked Sendable {
     @discardableResult public func upsert(_ clip: Classified, source: String?, now: Double = Date().timeIntervalSince1970) throws -> Int64 {
         try queue.sync {
             let before = sqlite3_total_changes64(database)
-            let secret = clip.items.contains { item in
-                item.reps.contains { rep in
-                    guard rep.type == "public.utf8-plain-text" || rep.type == "public.url",
-                          let text = String(data: rep.data, encoding: .utf8) else { return false }
-                    return secretKind(text: text) != nil
-                }
-            }
+            let secret = containsSecret(clip)
             let id = try transaction {
                 let hash = cipher.digest(Data(clip.hash.utf8))
                 try statement("DELETE FROM clips WHERE hash=? AND expires<=?") { stmt in
@@ -223,14 +217,15 @@ public final class ClipStore: @unchecked Sendable {
                 let id: Int64
                 if let existing {
                     id = existing
-                    try statement("UPDATE clips SET used=?,bytes=?,source=?,expires=CASE WHEN ? THEN COALESCE(expires,?) ELSE expires END,pinned=CASE WHEN ? THEN 0 ELSE pinned END WHERE id=?") { stmt in
+                    try statement("UPDATE clips SET used=?,bytes=?,source=?,expires=CASE WHEN ? THEN MIN(COALESCE(expires,?),?) ELSE expires END,pinned=CASE WHEN ? THEN 0 ELSE pinned END WHERE id=?") { stmt in
                         try check(sqlite3_bind_double(stmt, 1, now))
                         try check(sqlite3_bind_int64(stmt, 2, Int64(clip.bytes)))
                         if let source { try bind(source, to: 3, in: stmt) } else { try check(sqlite3_bind_null(stmt, 3)) }
                         try check(sqlite3_bind_int(stmt, 4, secret ? 1 : 0))
                         try check(sqlite3_bind_double(stmt, 5, now + 3600))
-                        try check(sqlite3_bind_int(stmt, 6, secret ? 1 : 0))
-                        try check(sqlite3_bind_int64(stmt, 7, id))
+                        try check(sqlite3_bind_double(stmt, 6, now + 3600))
+                        try check(sqlite3_bind_int(stmt, 7, secret ? 1 : 0))
+                        try check(sqlite3_bind_int64(stmt, 8, id))
                         try step(stmt)
                     }
                     try statement("DELETE FROM reps WHERE clip_id=?") { stmt in

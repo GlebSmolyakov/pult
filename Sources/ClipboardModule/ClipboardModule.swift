@@ -15,6 +15,9 @@ private struct PasteRequest: Sendable {
     public let model: HistoryModel
     private let settings: PultSettings
     private let allowsGlobalHotkeys: Bool
+    private let hotkeys: HotkeyCenter
+    private let deferHotkeys: (@escaping () -> Void) -> Void
+    public var onSnippetHotkeysChange: (() -> Void)?
     private let watcher: ClipboardWatcher?
     private var snippetHotkeyIDs: [String] = []
     private var recordingObserver: NSObjectProtocol?
@@ -29,7 +32,8 @@ private struct PasteRequest: Sendable {
     private var settingsObserver: NSObjectProtocol?
     private let logger = Logger(subsystem: "local.pult", category: "clipboard")
 
-    public init(settings: PultSettings = .shared, store: ClipStore, allowsGlobalHotkeys: Bool = true, observesPasteboard: Bool = true) {
+    public init(settings: PultSettings = .shared, store: ClipStore, allowsGlobalHotkeys: Bool = true, observesPasteboard: Bool = true, hotkeys: HotkeyCenter = .shared, deferHotkeys: @escaping (@escaping () -> Void) -> Void = { body in DispatchQueue.main.async { body() } }) {
+        self.hotkeys = hotkeys; self.deferHotkeys = deferHotkeys
         self.allowsGlobalHotkeys = allowsGlobalHotkeys
         self.settings = settings
         let model = HistoryModel(store: store)
@@ -45,9 +49,9 @@ private struct PasteRequest: Sendable {
         model.onFailure = failure
     }
 
-    public func start() {
+    public func start(onReady: (() -> Void)? = nil) {
         guard settingsObserver == nil else { return }
-        model.reloadSnippets()
+        model.reloadSnippets(completion: onReady)
         recordingObserver = NotificationCenter.default.addObserver(forName: .pultHotkeyRecordingChanged, object: nil, queue: .main) { [weak self] notification in
             let recording = notification.userInfo?["recording"] as? Bool ?? false
             MainActor.assumeIsolated { self?.recordingHotkey = recording; self?.registerSnippetHotkeys() }
@@ -56,7 +60,10 @@ private struct PasteRequest: Sendable {
         prune()
         settingsObserver = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] notification in
             let key = notification.userInfo?["key"] as? String
-            if key == "clipboardHotkey" { MainActor.assumeIsolated { self?.registerSnippetHotkeys() }; return }
+            if ["clipboardHotkey", "screenshotHotkey", "layoutCaseHotkey"].contains(key) {
+                MainActor.assumeIsolated { self?.deferHotkeys { [weak self] in self?.registerSnippetHotkeys() } }
+                return
+            }
             guard key == "retentionDays" || key == "maxItems" || key == "maxHistoryMegabytes" else { return }
             MainActor.assumeIsolated { self?.prune() }
         }
@@ -86,6 +93,30 @@ private struct PasteRequest: Sendable {
     }
 
     public func togglePause() { settings.recordingPaused.toggle() }
+
+    public func importCopyLess(at archive: URL, completion: @escaping (String) -> Void) {
+        let options = CopyLessImportOptions(excludedBundleIDs: Set(settings.excludedBundleIDs), retentionDays: settings.retentionDays, maxItems: settings.maxItems, maxClipBytes: settings.maxClipMegabytes * 1024 * 1024, maxHistoryBytes: settings.maxHistoryMegabytes * 1024 * 1024)
+        let store = model.store
+        model.workQueue.async { [weak self] in
+            let message: String
+            do {
+                let report = try CopyLessImporter.run(at: archive, store: store, options: options)
+                do {
+                    try CopyLessImporter.removeImportedArchive(at: archive)
+                    message = report.message
+                } catch {
+                    message = report.message + " Архив не удалось удалить: \(error.localizedDescription)"
+                }
+            } catch {
+                message = error.localizedDescription
+            }
+            DispatchQueue.main.async {
+                self?.model.reload()
+                completion(message)
+            }
+        }
+    }
+
     public var isPaused: Bool { settings.recordingPaused }
     public func clearHistory() { model.mutate { try $0.clearUnpinned() } }
 
@@ -238,15 +269,14 @@ private struct PasteRequest: Sendable {
 
     public func registerSnippetHotkeys() {
         guard allowsGlobalHotkeys else { return }
-        for id in snippetHotkeyIDs { HotkeyCenter.shared.unregister(id: id) }
+        for id in snippetHotkeyIDs { hotkeys.unregister(id: id) }
         snippetHotkeyIDs.removeAll()
         snippetHotkeyErrors.removeAll()
         if !recordingHotkey {
             for snippet in model.snippets {
                 guard let combo = snippet.hotkey else { continue }
                 let id = "clipboard.snippet.\(snippet.id)"
-                let conflict = snippetHotkeyConflicts(combo, excluding: snippet.id, snippets: model.snippets, historyHotkey: settings.clipboardHotkey) || settings.hotkeyOwner(of: combo, excluding: "") != nil
-                if conflict || !HotkeyCenter.shared.register(id: id, combo: combo, handler: { [weak self] in
+                if !hotkeys.register(id: id, combo: combo, handler: { [weak self] in
                     guard let self else { return }
                     self.pasteSnippet(snippet, expectedPID: NSWorkspace.shared.frontmostApplication?.processIdentifier)
                 }) {
@@ -254,6 +284,7 @@ private struct PasteRequest: Sendable {
                 } else { snippetHotkeyIDs.append(id) }
             }
         }
+        onSnippetHotkeysChange?()
         NotificationCenter.default.post(name: .pultSnippetsDidChange, object: self)
     }
 

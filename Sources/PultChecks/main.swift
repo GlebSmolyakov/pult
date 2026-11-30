@@ -38,6 +38,10 @@ func makeStore() throws -> ClipStore {
 
 MainActor.assumeIsolated {
     let tests: [(String, () throws -> Void)] = [
+        ("review selection", reviewSelectionRegressions), ("review watcher", reviewWatcherRegressions), ("review hotkeys", reviewHotkeyRegressions),
+        ("copyless content", copyLessContentChecks), ("copyless protections", copyLessProtectionChecks),
+        ("copyless format and prune", copyLessFormatAndPruneChecks), ("copyless cleanup", copyLessCleanupChecks),
+        ("copyless unknown layout", copyLessUnknownLayoutChecks), ("copyless pin collisions", copyLessPinCollisionChecks),
         ("screenshots", screenshotChecks),
         ("layout", layoutChecks), ("layout selection", layoutSelectionChecks), ("layout queue", layoutQueueChecks),
         ("round5 secret representations", round5SecretRepresentations), ("round5 secret duplicate", round5SecretDuplicate),

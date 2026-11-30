@@ -3,6 +3,7 @@ import ScreenCaptureKit
 import PultCore
 
 @MainActor public final class ScreenshotModule {
+    private let hotkeys: HotkeyCenter
     private let settings: PultSettings
     private let permission = ShotPermission()
     private var windows: [ShotWindow] = []
@@ -49,9 +50,9 @@ import PultCore
         if !CGPreflightScreenCaptureAccess() { return "Снимки: разрешите «Запись экрана» в настройках macOS" }
         return captureFailure
     }
-    public init(settings: PultSettings = .shared) { self.settings = settings }
+    public init(settings: PultSettings = .shared, hotkeys: HotkeyCenter = .shared) { self.settings = settings; self.hotkeys = hotkeys }
     public func start() {
-        registerHotkey()
+        refreshHotkey()
         resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.willResignActiveNotification, object: NSApp, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.captureID = nil
@@ -73,20 +74,20 @@ import PultCore
         }
         settingsObserver = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] note in
             guard note.userInfo?["key"] as? String == "screenshotHotkey" else { return }
-            MainActor.assumeIsolated { self?.registerHotkey() }
+            MainActor.assumeIsolated { self?.refreshHotkey() }
         }
         recordingObserver = NotificationCenter.default.addObserver(forName: .pultHotkeyRecordingChanged, object: nil, queue: .main) { [weak self] note in
             let value = note.userInfo?["recording"] as? Bool ?? false
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.recording = value
-                if value { HotkeyCenter.shared.unregister(id: "screenshot.area"); self.registered = false; self.onStatusChange?() }
-                else { self.registerHotkey() }
+                if value { self.hotkeys.unregister(id: "screenshot.area"); self.registered = false; self.onStatusChange?() }
+                else { self.refreshHotkey() }
             }
         }
     }
     public func stop() {
-        HotkeyCenter.shared.unregister(id: "screenshot.area")
+        hotkeys.unregister(id: "screenshot.area")
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
@@ -98,9 +99,10 @@ import PultCore
         windows.forEach { $0.orderOut(nil); $0.close() }; windows.removeAll(); activeEditor = nil
         toastDismiss?.cancel(); toast?.orderOut(nil); toast = nil
     }
-    private func registerHotkey() {
+    public func retryHotkey() { if !registered { refreshHotkey() } }
+    public func refreshHotkey() {
         guard !recording else { return }
-        registered = HotkeyCenter.shared.register(id: "screenshot.area", combo: settings.screenshotHotkey) { [weak self] in self?.captureArea() }
+        registered = hotkeys.register(id: "screenshot.area", combo: settings.screenshotHotkey) { [weak self] in self?.captureArea() }
         onStatusChange?()
     }
     public func captureArea() {

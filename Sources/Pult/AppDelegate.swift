@@ -45,7 +45,10 @@ import os
             self.clipboard = clipboard
             clipboard.onStatusChange = { [weak self] in self?.updateMenu() }
             clipboard.onCreateSnippet = { [weak self] draft in self?.openSettings(draft: draft) }
-            clipboard.start()
+            clipboard.onSnippetHotkeysChange = { [weak self] in
+                self?.screenshots?.retryHotkey()
+                self?.layout?.retryHotkey()
+            }
         } catch {
             if recordingFailure == nil { recordingFailure = "Буфер: запись остановлена — ошибка базы" }
             Logger(subsystem: "local.pult", category: "app").error("Clipboard recording unavailable")
@@ -61,6 +64,18 @@ import os
         }
         buildMenu()
         registerHotkey()
+        if let clipboard { clipboard.start(onReady: { [weak self] in self?.startModules() }) }
+        else { startModules() }
+        settingsObserver = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] notification in
+            let key = notification.userInfo?["key"] as? String
+            MainActor.assumeIsolated {
+                if key == "clipboardHotkey" { self?.registerHotkey() }
+                self?.updateMenu()
+            }
+        }
+    }
+
+    private func startModules() {
         let screenshots = ScreenshotModule(settings: settings)
         self.screenshots = screenshots
         screenshots.onStatusChange = { [weak self] in self?.updateMenu() }
@@ -70,13 +85,28 @@ import os
         layout.onStatusChange = { [weak self] in self?.updateMenu() }
         layout.start()
         updateMenu()
-        settingsObserver = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] notification in
-            let key = notification.userInfo?["key"] as? String
-            MainActor.assumeIsolated {
-                if key == "clipboardHotkey" { self?.registerHotkey() }
-                self?.updateMenu()
-            }
+        importCopyLessIfRequested()
+    }
+
+    private func importCopyLessIfRequested() {
+        let arguments = CommandLine.arguments
+        guard let index = arguments.firstIndex(of: "--import-copyless") else { return }
+        let show: (String) -> Void = { message in
+            let alert = NSAlert()
+            alert.messageText = message
+            alert.addButton(withTitle: "ОК")
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
         }
+        guard arguments.indices.contains(index + 1), !arguments[index + 1].hasPrefix("--") else {
+            show("Не удалось открыть архив CopyLess: укажите путь после --import-copyless.")
+            return
+        }
+        guard let clipboard else {
+            show("Не удалось перенести историю CopyLess: хранилище буфера недоступно.")
+            return
+        }
+        clipboard.importCopyLess(at: URL(fileURLWithPath: arguments[index + 1]), completion: show)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -172,10 +202,10 @@ import os
     private func registerHotkey() {
         guard !recordingHotkey else { return }
         HotkeyCenter.shared.unregister(id: "clipboard.history")
-        clipboard?.registerSnippetHotkeys()
         let combo = settings.clipboardHotkey
         let registered = HotkeyCenter.shared.register(id: "clipboard.history", combo: combo) { [weak self] in self?.clipboard?.showHistory() }
         hotkeyRegistered = registered
+        clipboard?.registerSnippetHotkeys()
         updateMenu()
         let identifier = "\(combo.keyCode):\(combo.carbonModifiers)"
         if !registered && reportedConflicts.insert(identifier).inserted {

@@ -6,6 +6,7 @@ import PultCore
 public final class LayoutModule {
     public static let eventTag: Int64 = 0x50554C544C4159
     public var onStatusChange: (() -> Void)?
+    private let hotkeys: HotkeyCenter
     private let settings: PultSettings
     private let lock = NSRecursiveLock()
     private var table: LayoutTable?
@@ -31,12 +32,15 @@ public final class LayoutModule {
     private var recording = false
     private var dictionaries: [LayoutLanguage: String] = [:]
     private var failure: String?
-    private var hotkeyOK = true
+    private var hotkeyOK = false
     private var selection: LayoutSelection?
+    private lazy var selectionPasteboard = SystemLayoutPasteboard()
+    private var unrestoredClipboard: LayoutSelection.Snapshot?
     private var stopped = false
-    public init(settings: PultSettings = .shared) { self.settings = settings }
+    public init(settings: PultSettings = .shared, hotkeys: HotkeyCenter = .shared) { self.settings = settings; self.hotkeys = hotkeys }
     public var status: String? {
         lock.lock(); defer { lock.unlock() }
+        if unrestoredClipboard != nil { return "Раскладка: не удалось восстановить буфер обмена" }
         if let failure { return failure }
         if !hotkeyOK { return "Раскладка: сочетание регистра занято" }
         for language in LayoutLanguage.allCases where dictionaries[language] == nil { return "Нет словаря \(language.dictionary)" }
@@ -49,10 +53,10 @@ public final class LayoutModule {
             dictionaries[language] = available.first { $0 == language.dictionary } ?? available.first { $0.hasPrefix(language.dictionary + "_") || $0.hasPrefix(language.dictionary + "-") }
         }
         refresh()
-        registerHotkey()
+        refreshHotkey()
         observers.append(NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] notification in
             self?.refresh()
-            if notification.userInfo?["key"] as? String == "layoutCaseHotkey" { self?.registerHotkey() }
+            if notification.userInfo?["key"] as? String == "layoutCaseHotkey" { self?.refreshHotkey() }
         })
         observers.append(NotificationCenter.default.addObserver(forName: .pultHotkeyRecordingChanged, object: nil, queue: .main) { [weak self] notification in
             guard let self else { return }
@@ -60,7 +64,7 @@ public final class LayoutModule {
             self.recording = notification.userInfo?["recording"] as? Bool ?? false
             self.invalidate()
             self.lock.unlock()
-            if self.recording { HotkeyCenter.shared.unregister(id: "layout.case") } else { self.registerHotkey() }
+            if self.recording { self.hotkeys.unregister(id: "layout.case") } else { self.refreshHotkey() }
         })
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.refresh() }
         sourceObserver = DistributedNotificationCenter.default().addObserver(forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: nil) { [weak self] _ in
@@ -85,7 +89,7 @@ public final class LayoutModule {
         observers.removeAll()
         if let workspaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver) }
         if let sourceObserver { DistributedNotificationCenter.default().removeObserver(sourceObserver) }
-        HotkeyCenter.shared.unregister(id: "layout.case")
+        hotkeys.unregister(id: "layout.case")
     }
     private func refresh() {
         lock.lock(); defer { lock.unlock() }
@@ -93,8 +97,10 @@ public final class LayoutModule {
         excludedIDs = Set(settings.layoutExcludedBundleIDs)
         invalidate()
     }
-    private func registerHotkey() {
-        hotkeyOK = HotkeyCenter.shared.register(id: "layout.case", combo: settings.layoutCaseHotkey) { [weak self] in
+    public func retryHotkey() { if !hotkeyOK && !recording { refreshHotkey() } }
+    public func refreshHotkey() {
+        guard !recording else { return }
+        hotkeyOK = hotkeys.register(id: "layout.case", combo: settings.layoutCaseHotkey) { [weak self] in
             guard let self else { return }
             self.lock.lock(); defer { self.lock.unlock() }
             guard !self.pending, !self.recording, !IsSecureEventInputEnabled(), LayoutTable.current() != nil else { return }
@@ -266,6 +272,7 @@ public final class LayoutModule {
         })
     }
     private func beginSelection(changeCase: Bool) {
+        guard unrestoredClipboard == nil else { return }
         currentLanguage = LayoutTable.current()
         currentPID = target.pid
         let operation = eventQueue.begin(target: target)
@@ -274,8 +281,13 @@ public final class LayoutModule {
         let language = LayoutTable.current()
         DispatchQueue.main.async { [weak self] in
             guard let self, let table = self.table else { return }
-            let transaction = LayoutSelection(board: SystemLayoutPasteboard())
+            let transaction = LayoutSelection(board: self.selectionPasteboard)
             self.selection = transaction
+            transaction.onRestorationChange = { [weak self] snapshot in
+                guard let self else { return }
+                self.lock.lock(); self.unrestoredClipboard = snapshot; self.lock.unlock()
+                self.onStatusChange?()
+            }
             var outputLanguage: LayoutLanguage?
             transaction.run(valid: { [weak self] in
                 guard let self else { return false }

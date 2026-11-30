@@ -66,11 +66,14 @@ public final class HotkeyCenter {
     public static let shared = HotkeyCenter()
     private struct Entry {
         let number: UInt32
-        let reference: EventHotKeyRef
+        let combo: KeyCombo
+        let reference: EventHotKeyRef?
         let handler: () -> Void
     }
     private var entries: [String: Entry] = [:]
     private var nextNumber: UInt32 = 1
+    private var registerOverride: ((KeyCombo) -> Bool)?
+    private var unregisterOverride: ((KeyCombo) -> Void)?
     private var eventHandler: EventHandlerRef?
     private let signature: OSType = 0x50554C54
 
@@ -88,21 +91,34 @@ public final class HotkeyCenter {
         }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &eventHandler)
     }
 
+    public init(register: @escaping (KeyCombo) -> Bool, unregister: @escaping (KeyCombo) -> Void) {
+        registerOverride = register; unregisterOverride = unregister
+    }
+
     @discardableResult public func register(id: String, combo: KeyCombo, handler: @escaping () -> Void) -> Bool {
         precondition(Thread.isMainThread)
         unregister(id: id)
-        guard eventHandler != nil else { return false }
+        guard !entries.contains(where: { $0.key != id && $0.value.combo == combo }) else { return false }
         let number = nextNumber
         nextNumber &+= 1
+        if let registerOverride {
+            guard registerOverride(combo) else { return false }
+            entries[id] = Entry(number: number, combo: combo, reference: nil, handler: handler)
+            return true
+        }
+        guard eventHandler != nil else { return false }
         var reference: EventHotKeyRef?
         let status = RegisterEventHotKey(combo.keyCode, combo.carbonModifiers, EventHotKeyID(signature: signature, id: number), GetApplicationEventTarget(), 0, &reference)
         guard status == noErr, let reference else { return false }
-        entries[id] = Entry(number: number, reference: reference, handler: handler)
+        entries[id] = Entry(number: number, combo: combo, reference: reference, handler: handler)
         return true
     }
 
     public func unregister(id: String) {
         precondition(Thread.isMainThread)
-        if let entry = entries.removeValue(forKey: id) { UnregisterEventHotKey(entry.reference) }
+        if let entry = entries.removeValue(forKey: id) {
+            if let reference = entry.reference { UnregisterEventHotKey(reference) }
+            else { unregisterOverride?(entry.combo) }
+        }
     }
 }

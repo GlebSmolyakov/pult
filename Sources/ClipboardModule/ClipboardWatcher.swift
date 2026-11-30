@@ -2,12 +2,43 @@
 import PultCore
 import os
 
+public struct ClipboardReadCandidate {
+    public let types: [[String]]
+    public let boardTypes: Set<String>
+    public let read: (Int, String) -> Data?
+    public init(types: [[String]], boardTypes: Set<String>, read: @escaping (Int, String) -> Data?) {
+        self.types = types; self.boardTypes = boardTypes; self.read = read
+    }
+}
+
+public protocol ClipboardWatchPasteboard: AnyObject {
+    var count: Int { get }
+    func candidate() -> ClipboardReadCandidate
+}
+
+private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
+    private let board = NSPasteboard.general
+    var count: Int { board.changeCount }
+    func candidate() -> ClipboardReadCandidate {
+        let items = board.pasteboardItems ?? []
+        return ClipboardReadCandidate(types: items.map { $0.types.map(\.rawValue) }, boardTypes: Set((board.types ?? []).map(\.rawValue))) { index, type in
+            items[index].data(forType: NSPasteboard.PasteboardType(type))
+        }
+    }
+}
+
 @MainActor public final class ClipboardWatcher {
     private let settings: PultSettings
     private let model: HistoryModel
     private var timer: Timer?
-    private var changeCount: Int
-    private var lastPrune = Date.distantPast
+    private var readState: PasteboardReadState
+    private var lastPrune = -Double.infinity
+    private let board: ClipboardWatchPasteboard
+    private let quiet: QuietPasteboard
+    private let now: () -> TimeInterval
+    private let source: () -> String?
+    private let enqueue: (@escaping () -> Void) -> Void
+    private let deliver: (@escaping () -> Void) -> Void
     private var pending = false
     private var activationObserver: NSObjectProtocol?
     private var currentSource: String?
@@ -16,24 +47,27 @@ import os
     public private(set) var stopped = false
     public var onFailure: (() -> Void)?
 
-    public init(settings: PultSettings, model: HistoryModel) {
-        self.settings = settings
-        self.model = model
-        currentSource = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        changeCount = NSPasteboard.general.changeCount
+    public init(settings: PultSettings, model: HistoryModel, board: ClipboardWatchPasteboard? = nil, quiet: QuietPasteboard = .shared, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, source: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }, enqueue: ((@escaping () -> Void) -> Void)? = nil, deliver: @escaping (@escaping () -> Void) -> Void = { body in DispatchQueue.main.async { body() } }) {
+        self.settings = settings; self.model = model
+        let board = board ?? SystemClipboardWatchPasteboard()
+        self.board = board; self.quiet = quiet; self.now = now; self.source = source
+        self.enqueue = enqueue ?? { body in model.workQueue.async { body() } }
+        self.deliver = deliver
+        currentSource = source()
+        readState = PasteboardReadState(count: board.count)
     }
 
     public func start() {
         guard timer == nil, !stopped else { return }
-        changeCount = NSPasteboard.general.changeCount
-        currentSource = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        readState = PasteboardReadState(count: board.count)
+        currentSource = source()
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] notification in
             let source = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.previousSource = self.currentSource
                 self.currentSource = source
-                self.switchedAt = ProcessInfo.processInfo.systemUptime
+                self.switchedAt = self.now()
             }
         }
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -53,49 +87,57 @@ import os
 
     deinit { if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) } }
 
-    private func poll() {
-        guard !pending else { return }
-        let pasteboard = NSPasteboard.general
-        let count = pasteboard.changeCount
-        let changed = QuietPasteboard.shared.consumeChange(count, previous: &changeCount)
-        let due = Date().timeIntervalSince(lastPrune) >= 1
+    public func poll() {
+        guard !pending, !stopped else { return }
+        let count = board.count
+        let changed = readState.observe(count, quiet: quiet)
+        let due = now() - lastPrune >= 1
         guard changed || due else { return }
-        let source = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        let items = changed && !settings.recordingPaused && !QuietPasteboard.shared.shouldSkip(count) ? pasteboard.pasteboardItems ?? [] : []
-        let types = items.map { $0.types.map(\.rawValue) }
-        let skip = skipReason(types: Set(types.flatMap { $0 } + (pasteboard.types ?? []).map(\.rawValue)), sourceBundleID: source, excluded: Set(settings.excludedBundleIDs))
-        let sourceSkip = copySourceSkipReason(current: source, previous: previousSource, switchedAt: switchedAt, now: ProcessInfo.processInfo.systemUptime, excluded: Set(settings.excludedBundleIDs))
-        let canRead = !items.isEmpty && skip == nil && sourceSkip == nil
+        let source = source()
+        let candidate = changed && !settings.recordingPaused && !quiet.shouldSkip(count) ? board.candidate() : nil
+        let types = candidate?.types ?? []
+        let skip = skipReason(types: Set(types.flatMap { $0 }).union(candidate?.boardTypes ?? []), sourceBundleID: source, excluded: Set(settings.excludedBundleIDs))
+        let sourceSkip = copySourceSkipReason(current: source, previous: previousSource, switchedAt: switchedAt, now: now(), excluded: Set(settings.excludedBundleIDs))
+        let canRead = !types.isEmpty && skip == nil && sourceSkip == nil
+        let deferredAtPoll = changed && candidate == nil && !settings.recordingPaused
         let maxBytes = settings.maxClipMegabytes * 1024 * 1024
         let maxHistoryBytes = settings.maxHistoryMegabytes * 1024 * 1024
         let retention = settings.retentionDays
         let maxItems = settings.maxItems
         let store = model.store
         pending = true
-        lastPrune = Date()
-        model.workQueue.async { [weak self, weak model] in
+        lastPrune = now()
+        enqueue { [weak self, weak model, board, quiet, deliver] in
             do {
-                if canRead, pasteboard.changeCount == count, !QuietPasteboard.shared.shouldSkip(count) {
-                    do {
-                        let snapshot = try readSnapshot(types: types, sourceBundleID: source, maxBytes: maxBytes) { index, type in
-                            items[index].data(forType: NSPasteboard.PasteboardType(type))
+                var deferred = deferredAtPoll || quiet.shouldSkip(count)
+                if canRead, board.count == count {
+                    deferred = deferred || quiet.shouldSkip(count)
+                    if !deferred {
+                        do {
+                            let snapshot = try readSnapshot(types: types, sourceBundleID: source, maxBytes: maxBytes) { index, type in
+                                candidate?.read(index, type)
+                            }
+                            deferred = quiet.shouldSkip(count)
+                            if board.count == count, !deferred, let clip = classify(snapshot) {
+                                try store.upsert(clip, source: source)
+                            }
+                        } catch let reason as SkipReason {
+                            Logger(subsystem: "local.pult", category: "clipboard").debug("Clipboard skipped reason=\(String(describing: reason), privacy: .public)")
                         }
-                        if pasteboard.changeCount == count, !QuietPasteboard.shared.shouldSkip(count), let clip = classify(snapshot) {
-                            try store.upsert(clip, source: source)
-                        }
-                    } catch let reason as SkipReason {
-                        Logger(subsystem: "local.pult", category: "clipboard").debug("Clipboard skipped reason=\(String(describing: reason), privacy: .public)")
                     }
                 }
+                deferred = deferred || quiet.shouldSkip(count)
+                let wasDeferred = deferred
                 let removed = try store.prune(retentionDays: retention, maxItems: maxItems, maxBytes: maxHistoryBytes)
                 let records = changed || removed ? try store.list() : nil
-                DispatchQueue.main.async {
+                deliver {
                     self?.pending = false
+                    if changed { self?.readState.complete(count, deferred: wasDeferred) }
                     if let records { model?.records = records }
                 }
             } catch {
                 Logger(subsystem: "local.pult", category: "clipboard").error("Clipboard recording stopped: store failure")
-                DispatchQueue.main.async { self?.pending = false; self?.stop(); self?.onFailure?() }
+                deliver { self?.pending = false; self?.stop(); self?.onFailure?() }
             }
         }
     }

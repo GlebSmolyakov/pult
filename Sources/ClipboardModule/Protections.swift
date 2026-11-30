@@ -29,6 +29,16 @@ public func secretKind(text: String) -> String? {
     return secretPatterns.first { $0.1.firstMatch(in: text, range: range) != nil }?.0
 }
 
+public func containsSecret(_ clip: Classified) -> Bool {
+    clip.items.contains { item in
+        item.reps.contains { rep in
+            guard rep.type == "public.utf8-plain-text" || rep.type == "public.url",
+                  let text = String(data: rep.data, encoding: .utf8) else { return false }
+            return secretKind(text: text) != nil
+        }
+    }
+}
+
 public func isPinShortcut(keyCode: UInt16, charactersIgnoringModifiers: String?, command: Bool) -> Bool {
     command && (keyCode == UInt16(kVK_ANSI_P) || charactersIgnoringModifiers?.lowercased() == "p")
 }
