@@ -68,13 +68,15 @@ public final class LayoutSelection {
     private static let readLock = NSLock()
     private static var reading = false
     private let board: LayoutPasteboard
+    private let historyHook: ClipboardHistoryHook
     private let quiet: QuietPasteboard
     private let later: (Double, @escaping () -> Void) -> Void
     private let read: Reader
     private var readID = 0
     private let now: () -> TimeInterval
     public var onRestorationFailure: (() -> Void)?
-    public init(board: LayoutPasteboard, quiet: QuietPasteboard = .shared, later: @escaping (Double, @escaping () -> Void) -> Void = { delay, body in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: body) }, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, read: Reader? = nil) {
+    public init(board: LayoutPasteboard, quiet: QuietPasteboard = .shared, historyHook: ClipboardHistoryHook = .shared, later: @escaping (Double, @escaping () -> Void) -> Void = { delay, body in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: body) }, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, read: Reader? = nil) {
+        self.historyHook = historyHook
         self.board = board; self.quiet = quiet; self.later = later; self.now = now
         self.read = read ?? { work, done in
             LayoutSelection.readLock.lock()
@@ -116,8 +118,10 @@ public final class LayoutSelection {
         return text
     }
     public func run(valid: @escaping () -> Bool, send: @escaping (UInt16) -> Bool, transform: @escaping (String) -> String, pasted: @escaping () -> Void, completion: @escaping () -> Void) {
-        guard valid(), quiet.begin() else { completion(); return }
+        guard valid() else { completion(); return }
         let initialCount = board.count
+        historyHook.captureCurrent()
+        guard valid(), board.count == initialCount, quiet.begin() else { completion(); return }
         snapshot { [self] saved in
             guard let saved, board.count == initialCount, valid() else { quiet.end(); completion(); return }
             let marked = board.write([[ownPasteboardType: Data()]])

@@ -29,6 +29,8 @@ private final class ReviewPasteboard: LayoutPasteboard, ClipboardWatchPasteboard
     var writes = 0
     var reads = 0
     var onRead: (() -> Void)?
+    var onWrite: (() -> Void)?
+    var extraBoardTypes = Set<String>()
     var hasOwnMarker: Bool { items.contains { $0[ownPasteboardType] != nil } }
     var text: String? { items.first?["public.utf8-plain-text"].flatMap { String(data: $0, encoding: .utf8) } }
     func requestText() -> String? { text }
@@ -41,6 +43,7 @@ private final class ReviewPasteboard: LayoutPasteboard, ClipboardWatchPasteboard
         budget.accepts(bytes: items.flatMap { $0.values }.reduce(0) { $0 + $1.count }) ? items : nil
     }
     func write(_ items: LayoutSelection.Snapshot) -> Bool {
+        onWrite?()
         writes += 1; count += 1
         let success = !failedWrites.contains(writes)
         self.items = success ? items : []
@@ -51,7 +54,7 @@ private final class ReviewPasteboard: LayoutPasteboard, ClipboardWatchPasteboard
     }
     func candidate() -> ClipboardReadCandidate {
         let captured = items
-        return ClipboardReadCandidate(types: captured.map { Array($0.keys) }, boardTypes: Set(captured.flatMap { $0.keys })) { [self] index, type in
+        return ClipboardReadCandidate(types: captured.map { Array($0.keys) }, boardTypes: Set(captured.flatMap { $0.keys }).union(extraBoardTypes)) { [self] index, type in
             reads += 1; onRead?()
             return captured[index][type]
         }
@@ -378,5 +381,84 @@ func reviewSelectionRegressions() {
         while !done && Date() < deadline { _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
         check(done && error == nil, "same snippet hotkey and empty hotkey remain valid")
         check(try store.snippets().first { $0.id == id }?.hotkey == hotkey)
+    }
+}
+
+@MainActor func selectionHistoryCaptureChecks() throws {
+    let modes = ["fresh", "initial", "pending", "delayed delivery", "processed", "paused", "excluded", "stopped", "secret", "oversize", "quiet count", "quiet active", "board marker", "changed during capture"] + sensitivePasteboardTypes
+    for mode in modes {
+        let suite = "PultChecks.capture.\(UUID().uuidString)"
+        let defaults = try require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = PultSettings(defaults: defaults)
+        settings.recordingPaused = mode == "paused"
+        settings.excludedBundleIDs = ["test.excluded"]
+        settings.maxClipMegabytes = 1
+        let store = try makeStore()
+        let model = HistoryModel(store: store)
+        let board = ReviewPasteboard()
+        let clock = ReviewClock()
+        let quiet = QuietPasteboard()
+        let historyHook = ClipboardHistoryHook()
+        let timestamp = 1_800_000_000.0
+        var jobs: [() -> Void] = []
+        var deliveries: [() -> Void] = []
+        if mode == "initial" { board.copy("original") }
+        let watcher = ClipboardWatcher(settings: settings, model: model, board: board, quiet: quiet, historyHook: historyHook, now: { clock.time }, wallNow: { timestamp }, source: { mode == "excluded" ? "test.excluded" : "test.app" }, enqueue: { jobs.append($0) }, deliver: { body in
+            if mode == "delayed delivery" { deliveries.append(body) }
+            else { body() }
+        })
+        defer { watcher.stop() }
+        if mode != "initial" {
+            board.copy(mode == "secret" ? "ghp_" + String(repeating: "c", count: 36) : mode == "oversize" ? String(repeating: "x", count: 1024 * 1024 + 1) : "original", marker: sensitivePasteboardTypes.contains(mode) ? mode : nil)
+        }
+        if mode == "board marker" { board.extraBoardTypes = ["org.nspasteboard.ConcealedType"] }
+        let original = try require(board.text)
+        if mode == "quiet count" { quiet.record(board.count) }
+        if mode == "quiet active" { check(quiet.begin()) }
+        if mode == "stopped" { watcher.stop() }
+        if ["pending", "delayed delivery", "processed"].contains(mode) {
+            watcher.poll()
+            if mode != "pending" { while !jobs.isEmpty { jobs.removeFirst()() } }
+        }
+        let recordsExpected = ["fresh", "initial", "pending", "delayed delivery", "processed", "secret"].contains(mode)
+        var checkedBeforeMarker = false
+        board.onWrite = {
+            guard board.writes == 0 else { return }
+            checkedBeforeMarker = true
+            let savedTexts = try? store.list().map(\.text)
+            check(savedTexts == (recordsExpected ? [original] : []), "current clipboard processed before marker for \(mode)")
+            check(model.records.map(\.text) == (recordsExpected ? [original] : []), "history model is updated synchronously for \(mode)")
+        }
+        if mode == "changed during capture" { board.onRead = { board.onRead = nil; board.copy("external") } }
+        var completed = 0
+        var sent: [UInt16] = []
+        LayoutSelection(board: board, quiet: quiet, historyHook: historyHook, later: clock.later, now: { clock.time }, read: { work, done in done(work()) }).run(valid: { true }, send: { code in
+            sent.append(code)
+            if code == 8 {
+                check(checkedBeforeMarker)
+                board.extraBoardTypes = []
+                board.copy("selected")
+            }
+            return true
+        }, transform: { $0.uppercased() }, pasted: {}, completion: { completed += 1 })
+        clock.advance(to: 3)
+        if mode == "quiet active" { quiet.end() }
+        while !jobs.isEmpty { jobs.removeFirst()() }
+        while !deliveries.isEmpty { deliveries.removeFirst()() }
+        if !["quiet active", "changed during capture"].contains(mode) { watcher.poll() }
+        while !jobs.isEmpty { jobs.removeFirst()() }
+        while !deliveries.isEmpty { deliveries.removeFirst()() }
+        let rows = try store.list()
+        check(completed == 1)
+        check(sent == (["quiet active", "changed during capture"].contains(mode) ? [] : [8, 9]))
+        if mode == "changed during capture" { check(board.text == "external" && board.writes == 0) }
+        check(rows.map(\.text) == (recordsExpected ? [original] : []), "only eligible original contents are preserved for \(mode)")
+        check(model.records.map(\.text) == rows.map(\.text), "stale poll delivery cannot overwrite captured history for \(mode)")
+        if mode == "secret" {
+            let row = try require(rows.first)
+            check(row.expires == timestamp + 3600 && !row.pinned)
+            check(try store.representations(id: row.id, now: timestamp + 3600).isEmpty)
+        }
     }
 }

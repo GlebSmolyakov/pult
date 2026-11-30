@@ -121,7 +121,7 @@ func copyLessProtectionChecks() throws {
     let existing = try makeStore()
     _ = try existing.upsert(require(classify(textSnapshot(secret))), source: nil, now: now - 30)
     _ = try CopyLessImporter.run(at: root, store: existing, options: copyLessOptions(), now: now)
-    check(try existing.list().first { $0.text == secret }?.expires == now + 3570)
+    check(try existing.list().first { $0.text == secret }?.expires == now + 1800)
 }
 
 func copyLessFormatAndPruneChecks() throws {
@@ -195,7 +195,7 @@ func copyLessPinCollisionChecks() throws {
     _ = try otherStore.upsert(classified, source: nil, now: now - 40)
     let other = try CopyLessImporter.run(at: root, store: otherStore, options: copyLessOptions(), now: now)
     check(other.pinned == 0)
-    check(try otherStore.list().first?.expires == now + 3560)
+    check(try otherStore.list().first?.expires == now + 3550)
 }
 
 func copyLessCleanupChecks() throws {
@@ -266,7 +266,7 @@ func copyLessDateChecks() throws {
             defer { try? FileManager.default.removeItem(at: root) }
             let archive = try SyntheticCopyLess(at: root, version: secret ? "vFuture" : "v2")
             let text = secret ? "ghp_" + String(repeating: "d", count: 36) : "ordinary"
-            let entry = try archive.text(text, created: invalid == "future" ? now + 86401 : nil, list: "__favorite__")
+            let entry = try archive.text(text, created: invalid == "future" ? now + 301 : nil, list: "__favorite__")
             let metadata = entry.appendingPathComponent("Metadata.json")
             if invalid != "missing" && invalid != "future" {
                 var object = try require(JSONSerialization.jsonObject(with: Data(contentsOf: metadata)) as? [String: Any])
@@ -283,11 +283,11 @@ func copyLessDateChecks() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("pult-copyless-\(UUID().uuidString).clarchive")
     defer { try? FileManager.default.removeItem(at: root) }
     let archive = try SyntheticCopyLess(at: root)
-    try archive.text("future boundary", created: now + 86400)
+    try archive.text("future boundary", created: now + 300)
     let store = try makeStore()
     let report = try CopyLessImporter.run(at: root, store: store, options: copyLessOptions(), now: now)
     check(report.damaged == 0 && report.imported == 1)
-    check(try store.list().first?.created == now + 86400)
+    check(try store.list().first?.created == now + 300)
 }
 
 func copyLessDiscardedSecretChecks() throws {
@@ -303,8 +303,120 @@ func copyLessDiscardedSecretChecks() throws {
     let report = try CopyLessImporter.run(at: root, store: store, options: copyLessOptions(), now: now)
     let row = try require(store.list().first)
     check(report.imported == 1 && row.id == id && row.used == now - 10)
-    check(row.expires == nil && !row.pinned && row.source == "test.live", "discarded archive secret cannot expire fresh ordinary content")
+    check(row.expires == nil && row.pinned && row.source == "test.live", "discarded archive secret cannot expire fresh ordinary content")
     check(try store.representations(id: id, now: now) == live.items.map(\.reps))
     try store.prune(now: now + 101, retentionDays: 30, maxItems: 2000)
     check(try store.list().count == 1)
+}
+
+func copyLessSecretMergeChecks() throws {
+    let now = 1_800_000_000.0
+    let token = "ghp_" + String(repeating: "m", count: 36)
+    let otherToken = "ghp_" + String(repeating: "n", count: 36)
+    for incomingNewer in [false, true] {
+        for retained in ["ordinary", "same secret", "different secret"] {
+            for pinned in [false, true] {
+                let root = FileManager.default.temporaryDirectory.appendingPathComponent("pult-copyless-\(UUID().uuidString).clarchive")
+                defer { try? FileManager.default.removeItem(at: root) }
+                let archive = try SyntheticCopyLess(at: root)
+                let store = try makeStore()
+                let older = now - 3500
+                let newer = now - 10
+                let secretRep = Representation(type: "public.url", data: Data(("https://example.test/?token=" + token).utf8))
+                let differentRep = Representation(type: "public.url", data: Data(("https://example.test/?token=" + otherToken).utf8))
+                let ordinary = try require(classify(textSnapshot("same")))
+                let sensitive = try require(classify(textSnapshot("same", extras: [secretRep])))
+                let kept = retained == "ordinary" ? ordinary : retained == "same secret" ? sensitive : try require(classify(textSnapshot("same", extras: [differentRep])))
+                let live = incomingNewer ? sensitive : kept
+                let archived = incomingNewer ? kept : sensitive
+                let id = try store.upsert(live, source: "test.live", now: incomingNewer ? older : newer)
+                if pinned { try store.setPinned(id: id, true) }
+                try archive.add(archived.items.map(\.reps), created: incomingNewer ? newer : older, list: "__favorite__")
+                for _ in 0..<2 {
+                    let report = try CopyLessImporter.run(at: root, store: store, options: copyLessOptions(), now: now)
+                    let row = try require(store.list().first)
+                    check(report.imported == 1 && row.id == id && row.used == newer)
+                    check(row.pinned == (retained == "ordinary"))
+                    let expires: Double? = retained == "ordinary" ? nil : retained == "same secret" ? older + 3600 : newer + 3600
+                    check(row.expires == expires, "expiry follows retained representations and the earlier occurrence of the same secret")
+                    check(row.source == (incomingNewer ? "test.copyless" : "test.live"))
+                    check(try store.representations(id: id, now: now).flatMap { $0 }.count == kept.items.flatMap(\.reps).count)
+                }
+                try store.prune(now: now + 100, retentionDays: 30, maxItems: 2000)
+                check(try store.list().isEmpty == (retained == "same secret"))
+                if retained == "ordinary" {
+                    try store.prune(now: now + 100, retentionDays: 30, maxItems: 0, maxBytes: 0)
+                    check(try store.list().map(\.id) == [id], "retained ordinary favorite survives count and byte pruning")
+                }
+            }
+        }
+    }
+    let store = try makeStore()
+    let secret = try require(classify(textSnapshot(token)))
+    let id = try store.upsert(secret, source: "test.live", now: now - 10)
+    try store.mergeArchived(secret, source: "test.archive", created: now - 3500, favorite: true, importedAt: now)
+    let row = try require(store.list().first)
+    check(row.id == id && row.expires == now + 100 && row.used == now - 10 && !row.pinned)
+    check(try store.representations(id: id, now: now + 99).isEmpty == false)
+    check(try store.representations(id: id, now: now + 100).isEmpty)
+    let futureID = try store.mergeArchived(secret, source: "test.future", created: now + 300, favorite: true, importedAt: now)
+    check(futureID == id, "future creation date cannot delete a secret still valid at import time")
+    check(try store.list().first?.expires == now + 100)
+}
+
+func copyLessFutureSecretChecks() throws {
+    let now = 1_800_000_000.0
+    for offset in [-1.0, 0, 1, 300, 301, 86400] {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pult-copyless-\(UUID().uuidString).clarchive")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archive = try SyntheticCopyLess(at: root)
+        let token = "ghp_" + String(repeating: "f", count: 36)
+        try archive.text(token, created: now + offset, list: "__favorite__")
+        let store = try makeStore()
+        let report = try CopyLessImporter.run(at: root, store: store, options: copyLessOptions(), now: now)
+        if offset > 300 {
+            check(report.imported == 0 && report.damaged == 1 && report.expiredSecrets == 0)
+            check(try store.list().isEmpty)
+        } else {
+            let row = try require(store.list().first)
+            let expires = now + min(offset, 0) + 3600
+            check(report.imported == 1 && report.damaged == 0)
+            check(row.created == now + offset && row.expires == expires && !row.pinned)
+            check(try store.representations(id: row.id, now: expires - 1).isEmpty == false)
+            check(try store.representations(id: row.id, now: expires).isEmpty)
+        }
+    }
+}
+
+func copyLessUnknownContentChecks() throws {
+    let now = 1_800_000_000.0
+    for shape in ["empty list", "missing", "malformed", "valid"] {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pult-copyless-\(UUID().uuidString).clarchive")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archive = try SyntheticCopyLess(at: root, version: "vFuture")
+        let entry = try archive.text("invalid date", created: nil)
+        let content = entry.appendingPathComponent("Content.data")
+        switch shape {
+        case "empty list": try FileManager.default.removeItem(at: entry)
+        case "missing": try FileManager.default.removeItem(at: content)
+        case "malformed": try Data("{}".utf8).write(to: content)
+        default: break
+        }
+        let store = try makeStore()
+        let id = try insert(store, "existing expired record", now: now - 40 * 86400)
+        var succeeded = false
+        do {
+            let report = try CopyLessImporter.run(at: root, store: store, options: copyLessOptions(), now: now)
+            succeeded = true
+            check(shape == "valid" && report.imported == 0 && report.damaged == 1)
+        } catch {
+            check(shape != "valid" && error.localizedDescription == "Неизвестный формат архива CopyLess")
+        }
+        check(succeeded == (shape == "valid"))
+        if !succeeded {
+            check(try store.list().map(\.id) == [id], "unknown format fails before writes or pruning")
+            check(FileManager.default.fileExists(atPath: root.path))
+            check(shape == "empty list" || FileManager.default.fileExists(atPath: entry.path))
+        }
+    }
 }

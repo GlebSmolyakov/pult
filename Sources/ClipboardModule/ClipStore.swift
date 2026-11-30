@@ -199,34 +199,42 @@ public final class ClipStore: @unchecked Sendable {
         try save(clip, source: source, now: now, favorite: nil)
     }
 
-    @discardableResult public func mergeArchived(_ clip: Classified, source: String?, created: Double, favorite: Bool) throws -> Int64 {
-        try save(clip, source: source, now: created, favorite: favorite)
+    @discardableResult public func mergeArchived(_ clip: Classified, source: String?, created: Double, favorite: Bool, importedAt: Double = Date().timeIntervalSince1970) throws -> Int64 {
+        try save(clip, source: source, now: created, favorite: favorite, importedAt: importedAt)
     }
 
-    private func save(_ clip: Classified, source: String?, now: Double, favorite: Bool?) throws -> Int64 {
+    private func save(_ clip: Classified, source: String?, now: Double, favorite: Bool?, importedAt: Double? = nil) throws -> Int64 {
         try queue.sync {
             let before = sqlite3_total_changes64(database)
             let secret = containsSecret(clip)
+            let secretExpiry = min(now, importedAt ?? now) + 3600
             let id = try transaction {
                 let hash = cipher.digest(Data(clip.hash.utf8))
                 try statement("DELETE FROM clips WHERE hash=? AND expires<=?") { stmt in
                     try bind(hash, to: 1, in: stmt)
-                    try check(sqlite3_bind_double(stmt, 2, now))
+                    try check(sqlite3_bind_double(stmt, 2, importedAt ?? now))
                     try step(stmt)
                 }
                 if sqlite3_total_changes64(database) != before { try markDeletionCleanup() }
-                let existing: (id: Int64, used: Double)? = try statement("SELECT id,used FROM clips WHERE hash=?") { stmt in
+                let existing: (id: Int64, used: Double, expires: Double?)? = try statement("SELECT id,used,expires FROM clips WHERE hash=?") { stmt in
                     try bind(hash, to: 1, in: stmt)
                     let result = sqlite3_step(stmt)
-                    if result == SQLITE_ROW { return (sqlite3_column_int64(stmt, 0), sqlite3_column_double(stmt, 1)) }
+                    if result == SQLITE_ROW { return (sqlite3_column_int64(stmt, 0), sqlite3_column_double(stmt, 1), sqlite3_column_type(stmt, 2) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 2)) }
                     guard result == SQLITE_DONE else { throw ClipStoreError(code: result) }
                     return nil
                 }
+                let archivedSecrets = favorite == nil ? Set<String>() : secretValues(clip.items.map(\.reps))
+                let storedSecrets: Set<String> = try favorite != nil ? existing.map { try secretValues(loadRepresentations(id: $0.id, now: -.infinity)) } ?? [] : []
+                let sameSecret = !archivedSecrets.isDisjoint(with: storedSecrets)
                 if let favorite, let existing, existing.used >= now {
-                    try statement("UPDATE clips SET pinned=CASE WHEN ? OR expires IS NOT NULL THEN 0 WHEN ? THEN 1 ELSE pinned END WHERE id=?") { stmt in
-                        try check(sqlite3_bind_int(stmt, 1, secret ? 1 : 0))
-                        try check(sqlite3_bind_int(stmt, 2, favorite ? 1 : 0))
-                        try check(sqlite3_bind_int64(stmt, 3, existing.id))
+                    let retainedSecret = !storedSecrets.isEmpty
+                    let expires = retainedSecret ? (sameSecret ? min(existing.expires ?? existing.used + 3600, secretExpiry) : existing.expires) : nil
+                    try statement("UPDATE clips SET expires=?,pinned=CASE WHEN ? THEN 0 WHEN ? THEN 1 ELSE pinned END WHERE id=?") { stmt in
+                        if let expires { try check(sqlite3_bind_double(stmt, 1, expires)) }
+                        else { try check(sqlite3_bind_null(stmt, 1)) }
+                        try check(sqlite3_bind_int(stmt, 2, retainedSecret ? 1 : 0))
+                        try check(sqlite3_bind_int(stmt, 3, favorite ? 1 : 0))
+                        try check(sqlite3_bind_int64(stmt, 4, existing.id))
                         try step(stmt)
                     }
                     return existing.id
@@ -234,15 +242,20 @@ public final class ClipStore: @unchecked Sendable {
                 let id: Int64
                 if let existing {
                     id = existing.id
-                    try statement("UPDATE clips SET used=?,bytes=?,source=?,expires=CASE WHEN ? THEN MIN(COALESCE(expires,?),?) ELSE expires END,pinned=CASE WHEN ? THEN 0 ELSE pinned END WHERE id=?") { stmt in
+                    let expires: Double?
+                    if favorite != nil {
+                        expires = secret ? min(sameSecret ? existing.expires ?? secretExpiry : secretExpiry, secretExpiry) : nil
+                    } else {
+                        expires = secret ? min(existing.expires ?? secretExpiry, secretExpiry) : existing.expires
+                    }
+                    try statement("UPDATE clips SET used=?,bytes=?,source=?,expires=?,pinned=CASE WHEN ? THEN 0 ELSE pinned END WHERE id=?") { stmt in
                         try check(sqlite3_bind_double(stmt, 1, now))
                         try check(sqlite3_bind_int64(stmt, 2, Int64(clip.bytes)))
                         if let source { try bind(source, to: 3, in: stmt) } else { try check(sqlite3_bind_null(stmt, 3)) }
-                        try check(sqlite3_bind_int(stmt, 4, secret ? 1 : 0))
-                        try check(sqlite3_bind_double(stmt, 5, now + 3600))
-                        try check(sqlite3_bind_double(stmt, 6, now + 3600))
-                        try check(sqlite3_bind_int(stmt, 7, secret ? 1 : 0))
-                        try check(sqlite3_bind_int64(stmt, 8, id))
+                        if let expires { try check(sqlite3_bind_double(stmt, 4, expires)) }
+                        else { try check(sqlite3_bind_null(stmt, 4)) }
+                        try check(sqlite3_bind_int(stmt, 5, secret ? 1 : 0))
+                        try check(sqlite3_bind_int64(stmt, 6, id))
                         try step(stmt)
                     }
                     try statement("DELETE FROM reps WHERE clip_id=?") { stmt in
@@ -259,7 +272,7 @@ public final class ClipStore: @unchecked Sendable {
                         try check(sqlite3_bind_double(stmt, 5, now))
                         try check(sqlite3_bind_double(stmt, 6, now))
                         try check(sqlite3_bind_int64(stmt, 7, Int64(clip.bytes)))
-                        if secret { try check(sqlite3_bind_double(stmt, 8, now + 3600)) }
+                        if secret { try check(sqlite3_bind_double(stmt, 8, secretExpiry)) }
                         else { try check(sqlite3_bind_null(stmt, 8)) }
                         try step(stmt)
                     }
@@ -331,23 +344,33 @@ public final class ClipStore: @unchecked Sendable {
         }
     }
 
+    private func secretValues(_ items: [[Representation]]) -> Set<String> {
+        Set(items.flatMap { $0 }.compactMap { rep in
+            guard rep.type == "public.utf8-plain-text" || rep.type == "public.url",
+                  let text = String(data: rep.data, encoding: .utf8), secretKind(text: text) != nil else { return nil }
+            return text
+        })
+    }
+
     public func representations(id: Int64, now: Double = Date().timeIntervalSince1970) throws -> [[Representation]] {
-        try queue.sync {
-            try statement("SELECT item,type,data,hash FROM reps JOIN clips ON clips.id=reps.clip_id WHERE clip_id=? AND (expires IS NULL OR expires>?) ORDER BY item,type") { stmt in
-                try check(sqlite3_bind_int64(stmt, 1, id))
-                try check(sqlite3_bind_double(stmt, 2, now))
-                var items: [[Representation]] = []
-                var lastItem: Int64?
-                while true {
-                    let result = sqlite3_step(stmt)
-                    if result == SQLITE_DONE { return items }
-                    guard result == SQLITE_ROW else { throw ClipStoreError(code: result) }
-                    let item = sqlite3_column_int64(stmt, 0)
-                    if lastItem != item { items.append([]); lastItem = item }
-                    let size = Int(sqlite3_column_bytes(stmt, 2))
-                    let data = sqlite3_column_blob(stmt, 2).map { Data(bytes: $0, count: size) } ?? Data()
-                    items[items.count - 1].append(Representation(type: string(stmt, 1), data: try cipher.decrypt(data, context: "\(string(stmt, 3)):\(item):\(string(stmt, 1))")))
-                }
+        try queue.sync { try loadRepresentations(id: id, now: now) }
+    }
+
+    private func loadRepresentations(id: Int64, now: Double) throws -> [[Representation]] {
+        try statement("SELECT item,type,data,hash FROM reps JOIN clips ON clips.id=reps.clip_id WHERE clip_id=? AND (expires IS NULL OR expires>?) ORDER BY item,type") { stmt in
+            try check(sqlite3_bind_int64(stmt, 1, id))
+            try check(sqlite3_bind_double(stmt, 2, now))
+            var items: [[Representation]] = []
+            var lastItem: Int64?
+            while true {
+                let result = sqlite3_step(stmt)
+                if result == SQLITE_DONE { return items }
+                guard result == SQLITE_ROW else { throw ClipStoreError(code: result) }
+                let item = sqlite3_column_int64(stmt, 0)
+                if lastItem != item { items.append([]); lastItem = item }
+                let size = Int(sqlite3_column_bytes(stmt, 2))
+                let data = sqlite3_column_blob(stmt, 2).map { Data(bytes: $0, count: size) } ?? Data()
+                items[items.count - 1].append(Representation(type: string(stmt, 1), data: try cipher.decrypt(data, context: "\(string(stmt, 3)):\(item):\(string(stmt, 1))")))
             }
         }
     }

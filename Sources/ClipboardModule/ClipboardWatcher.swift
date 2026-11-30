@@ -37,9 +37,13 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
     private let quiet: QuietPasteboard
     private let now: () -> TimeInterval
     private let source: () -> String?
+    private let wallNow: () -> Double
     private let enqueue: (@escaping () -> Void) -> Void
     private let deliver: (@escaping () -> Void) -> Void
     private var pending = false
+    private var pollID = 0
+    private let historyHook: ClipboardHistoryHook
+    private var historyRegistration: UUID?
     private var activationObserver: NSObjectProtocol?
     private var currentSource: String?
     private var previousSource: String?
@@ -47,14 +51,19 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
     public private(set) var stopped = false
     public var onFailure: (() -> Void)?
 
-    public init(settings: PultSettings, model: HistoryModel, board: ClipboardWatchPasteboard? = nil, quiet: QuietPasteboard = .shared, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, source: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }, enqueue: ((@escaping () -> Void) -> Void)? = nil, deliver: @escaping (@escaping () -> Void) -> Void = { body in DispatchQueue.main.async { body() } }) {
+    public init(settings: PultSettings, model: HistoryModel, board: ClipboardWatchPasteboard? = nil, quiet: QuietPasteboard = .shared, historyHook: ClipboardHistoryHook = .shared, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, wallNow: @escaping () -> Double = { Date().timeIntervalSince1970 }, source: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }, enqueue: ((@escaping () -> Void) -> Void)? = nil, deliver: @escaping (@escaping () -> Void) -> Void = { body in DispatchQueue.main.async { body() } }) {
         self.settings = settings; self.model = model
         let board = board ?? SystemClipboardWatchPasteboard()
         self.board = board; self.quiet = quiet; self.now = now; self.source = source
         self.enqueue = enqueue ?? { body in model.workQueue.async { body() } }
         self.deliver = deliver
+        self.wallNow = wallNow
         currentSource = source()
         readState = PasteboardReadState(count: board.count)
+        self.historyHook = historyHook
+        historyRegistration = historyHook.register { [weak self] in
+            MainActor.assumeIsolated { self?.poll(synchronously: true) }
+        }
     }
 
     public func start() {
@@ -79,18 +88,25 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
 
     public func stop() {
         stopped = true
+        if let historyRegistration { historyHook.unregister(historyRegistration) }
+        historyRegistration = nil
         timer?.invalidate()
         timer = nil
         if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
         activationObserver = nil
     }
 
-    deinit { if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) } }
+    deinit {
+        if let historyRegistration { historyHook.unregister(historyRegistration) }
+        if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
+    }
 
-    public func poll() {
-        guard !pending, !stopped else { return }
+    public func poll() { poll(synchronously: false) }
+
+    private func poll(synchronously: Bool) {
+        guard (!pending || synchronously), !stopped else { return }
         let count = board.count
-        let changed = readState.observe(count, quiet: quiet)
+        let changed = readState.observe(count, quiet: quiet) || (synchronously && !quiet.shouldSkip(count))
         let due = now() - lastPrune >= 1
         guard changed || due else { return }
         let source = source()
@@ -105,39 +121,54 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
         let retention = settings.retentionDays
         let maxItems = settings.maxItems
         let store = model.store
+        let timestamp = wallNow()
         pending = true
         lastPrune = now()
-        enqueue { [weak self, weak model, board, quiet, deliver] in
-            do {
-                var deferred = deferredAtPoll || quiet.shouldSkip(count)
-                if canRead, board.count == count {
-                    deferred = deferred || quiet.shouldSkip(count)
-                    if !deferred {
-                        do {
-                            let snapshot = try readSnapshot(types: types, sourceBundleID: source, maxBytes: maxBytes) { index, type in
-                                candidate?.read(index, type)
-                            }
-                            deferred = quiet.shouldSkip(count)
-                            if board.count == count, !deferred, let clip = classify(snapshot) {
-                                try store.upsert(clip, source: source)
-                            }
-                        } catch let reason as SkipReason {
-                            Logger(subsystem: "local.pult", category: "clipboard").debug("Clipboard skipped reason=\(String(describing: reason), privacy: .public)")
+        pollID += 1
+        let id = pollID
+        let work: () throws -> (Bool, [ClipRecord]?) = { [board, quiet] in
+            var deferred = deferredAtPoll || quiet.shouldSkip(count)
+            if canRead, board.count == count {
+                deferred = deferred || quiet.shouldSkip(count)
+                if !deferred {
+                    do {
+                        let snapshot = try readSnapshot(types: types, sourceBundleID: source, maxBytes: maxBytes) { index, type in
+                            candidate?.read(index, type)
                         }
+                        deferred = quiet.shouldSkip(count)
+                        if board.count == count, !deferred, let clip = classify(snapshot) {
+                            try store.upsert(clip, source: source, now: timestamp)
+                        }
+                    } catch let reason as SkipReason {
+                        Logger(subsystem: "local.pult", category: "clipboard").debug("Clipboard skipped reason=\(String(describing: reason), privacy: .public)")
                     }
                 }
-                deferred = deferred || quiet.shouldSkip(count)
-                let wasDeferred = deferred
-                let removed = try store.prune(retentionDays: retention, maxItems: maxItems, maxBytes: maxHistoryBytes)
-                let records = changed || removed ? try store.list() : nil
-                deliver {
-                    self?.pending = false
-                    if changed { self?.readState.complete(count, deferred: wasDeferred) }
-                    if let records { model?.records = records }
-                }
-            } catch {
+            }
+            deferred = deferred || quiet.shouldSkip(count)
+            let wasDeferred = deferred
+            let removed = try store.prune(now: timestamp, retentionDays: retention, maxItems: maxItems, maxBytes: maxHistoryBytes)
+            let records = changed || removed ? try store.list() : nil
+            return (wasDeferred, records)
+        }
+        let finish: (Result<(Bool, [ClipRecord]?), Error>) -> Void = { [weak self, weak model] result in
+            guard let self, self.pollID == id else { return }
+            self.pending = false
+            switch result {
+            case .success(let (deferred, records)):
+                if changed { self.readState.complete(count, deferred: deferred) }
+                if let records { model?.records = records }
+            case .failure:
                 Logger(subsystem: "local.pult", category: "clipboard").error("Clipboard recording stopped: store failure")
-                deliver { self?.pending = false; self?.stop(); self?.onFailure?() }
+                self.stop()
+                self.onFailure?()
+            }
+        }
+        if synchronously {
+            finish(Result { try model.workQueue.sync(execute: work) })
+        } else {
+            enqueue { [deliver] in
+                let result = Result(catching: work)
+                deliver { finish(result) }
             }
         }
     }
