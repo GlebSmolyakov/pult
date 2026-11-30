@@ -32,8 +32,10 @@ public final class PultSettings: ObservableObject {
 
     public var clipboardHotkey: KeyCombo {
         get {
-            if let data = defaults.data(forKey: "clipboardHotkey"), let combo = try? JSONDecoder().decode(KeyCombo.self, from: data) { return combo }
-            return KeyCombo(keyCode: UInt32(kVK_ANSI_V), carbonModifiers: UInt32(controlKey | cmdKey))
+            let standard = KeyCombo(keyCode: UInt32(kVK_ANSI_C), carbonModifiers: UInt32(shiftKey | cmdKey))
+            let previousStandard = KeyCombo(keyCode: UInt32(kVK_ANSI_V), carbonModifiers: UInt32(controlKey | cmdKey))
+            if let data = defaults.data(forKey: "clipboardHotkey"), let combo = try? JSONDecoder().decode(KeyCombo.self, from: data), combo != previousStandard { return combo }
+            return standard
         }
         set {
             guard newValue != clipboardHotkey, let data = try? JSONEncoder().encode(newValue) else { return }

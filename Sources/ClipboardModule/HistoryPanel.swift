@@ -99,7 +99,7 @@ private final class PreviewRequests: @unchecked Sendable {
         table.dataSource = self
         table.delegate = self
         table.target = self
-        table.action = #selector(clicked)
+        table.doubleAction = #selector(clicked)
         table.contextMenu = { [weak self] row in self?.menu(row: row) }
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         let scroll = NSScrollView()

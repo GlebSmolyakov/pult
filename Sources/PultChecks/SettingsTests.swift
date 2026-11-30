@@ -7,7 +7,11 @@ func settingsDefaultsAndNotification() throws {
     let defaults = try require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let settings = PultSettings(defaults: defaults)
-    check(settings.clipboardHotkey == KeyCombo(keyCode: UInt32(kVK_ANSI_V), carbonModifiers: UInt32(controlKey | cmdKey)))
+    let standard = KeyCombo(keyCode: UInt32(kVK_ANSI_C), carbonModifiers: UInt32(shiftKey | cmdKey))
+    check(settings.clipboardHotkey == standard)
+    defaults.set(try JSONEncoder().encode(KeyCombo(keyCode: UInt32(kVK_ANSI_V), carbonModifiers: UInt32(controlKey | cmdKey))), forKey: "clipboardHotkey")
+    check(PultSettings(defaults: defaults).clipboardHotkey == standard)
+    defaults.removeObject(forKey: "clipboardHotkey")
     check(settings.retentionDays == 30)
     check(settings.maxItems == 2000)
     check(settings.maxClipMegabytes == 20)
