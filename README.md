@@ -47,3 +47,7 @@ swift run PultChecks
 - [Снимки](docs/screenshots.md)
 - [Раскладка](docs/layout.md)
 - [Сочетания клавиш](docs/hotkeys.md)
+
+## Лицензия
+
+[MIT](LICENSE).
