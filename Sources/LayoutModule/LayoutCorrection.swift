@@ -7,15 +7,17 @@ public struct LayoutCandidate {
     public let alternate: String
     public let language: LayoutLanguage
     public static let singleLetterWords: [LayoutLanguage: Set<String>] = [.russian: ["а", "в", "и", "к", "о", "с", "у", "я"], .english: ["a", "i"]]
-    public func shouldConvert(rule: LayoutRuleAction? = nil, known: (String, LayoutLanguage) -> Bool) -> Bool {
+    public func shouldConvert(rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, known: (String, LayoutLanguage) -> Bool) -> Bool {
         if let rule { return rule == .convert }
-        if original.count == 1, alternate.count == 1 {
-            let originalWord = Self.singleLetterWords[language]?.contains(original) ?? false
-            let alternateWord = Self.singleLetterWords[language.other]?.contains(alternate) ?? false
-            return !originalWord && alternateWord
+        func isKnown(_ text: String, _ language: LayoutLanguage) -> Bool {
+            if vocabulary?.action(for: text) == .keep { return true }
+            if original.count == 1, alternate.count == 1 {
+                return Self.singleLetterWords[language]?.contains(text) ?? false
+            }
+            return known(text, language)
         }
-        let originalKnown = original.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) && known(original, language)
-        return !originalKnown && known(alternate, language.other)
+        let originalKnown = original.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) && isKnown(original, language)
+        return !originalKnown && isKnown(alternate, language.other)
     }
 }
 

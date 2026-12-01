@@ -23,6 +23,7 @@ private final class LearningClock {
 }
 
 func layoutLearningChecks() throws {
+    try layoutVocabularyRecognitionChecks()
     try layoutLearningFourthReviewChecks()
     try layoutLearningThirdReviewChecks()
     try layoutLearningReviewChecks()
@@ -161,6 +162,86 @@ func layoutLearningChecks() throws {
     expectEqual(restored.candidates, book.candidates)
     try layoutSeedChecks(clock: clock)
     layoutLearningLimitChecks(clock: clock)
+}
+
+private func layoutVocabularyRecognitionChecks() throws {
+    let table = try LayoutTable()
+    let seed = FileManager.default.temporaryDirectory.appendingPathComponent("pult-known-seed-" + UUID().uuidString + ".txt")
+    try "ОЛ\nAPI\n".write(to: seed, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: seed) }
+    func rendered(_ text: String, language: LayoutLanguage, vocabulary: LayoutVocabulary, known: (String, LayoutLanguage) -> Bool = { _, _ in false }) throws -> String {
+        var state = LayoutTypingState()
+        for stroke in try require(table.strokes(for: text, in: language)) {
+            check(state.keyDown(stroke.code, flags: stroke.flags, table: table, language: language) == nil)
+        }
+        let word = try require(state.keyDown(49, flags: [], table: table, language: language))
+        let rule = LayoutDecision.rule(for: table.string(LayoutDecision.wordStrokes(word, table: table), in: language), command: false, vocabulary: vocabulary)
+        guard let candidate = LayoutDecision.candidate(word, current: language, table: table, rule: rule),
+              candidate.shouldConvert(rule: rule, vocabulary: vocabulary, known: known) else { return text + " " }
+        var output = text
+        let correction = LayoutCorrection(word: word, boundary: LayoutReplayStroke(LayoutStroke(49), text: " "), now: 0)
+        check(correction.perform(table: table, target: language.other, select: { true }, send: { item in
+            if item.stroke.code == 51 { output.removeLast() }
+            else { output += item.text ?? table.string([item.stroke], in: language.other) }
+            return true
+        }))
+        return output + " "
+    }
+    for source: LayoutRuleSource in [.dictionary, .manual, .learned] {
+        let defaults = LearningDefaults()
+        let clock = LearningClock()
+        let vocabulary = LayoutVocabulary(defaults: defaults, now: { clock.date })
+        for text in ["ОЛ", "API"] {
+            if source == .manual { vocabulary.add(text, action: .keep) }
+            else if source == .learned {
+                expectEqual(vocabulary.signal(text, action: .keep), .candidate)
+                let mistyped = text == "ОЛ" ? "JK" : "ФЗШ"
+                let language: LayoutLanguage = text == "ОЛ" ? .english : .russian
+                expectEqual(try rendered(mistyped, language: language, vocabulary: vocabulary), mistyped + " ")
+                clock.advance(601)
+                expectEqual(vocabulary.signal(text, action: .keep), .rule)
+            }
+        }
+        if source == .dictionary { vocabulary.importSeed(url: seed) }
+        check(vocabulary.rules.allSatisfy { $0.source == source })
+        for (text, language, expected) in [
+            ("JK", LayoutLanguage.english, "ОЛ "), ("jk", .english, "ол "), ("Jk", .english, "Ол "),
+            ("ФЗШ", .russian, "API "), ("фзш", .russian, "api "), ("Фзш", .russian, "Api ")
+        ] {
+            expectEqual(try rendered(text, language: language, vocabulary: vocabulary), expected)
+        }
+        expectEqual(try rendered("jK", language: .english, vocabulary: vocabulary), "jK ")
+        expectEqual(try rendered("ОЛ", language: .russian, vocabulary: vocabulary, known: { _, _ in true }), "ОЛ ")
+        expectEqual(try rendered("API", language: .english, vocabulary: vocabulary, known: { _, _ in true }), "API ")
+        expectEqual(try rendered("JK", language: .english, vocabulary: vocabulary, known: { _, language in language == .english }), "JK ")
+        vocabulary.add("JK", action: .keep)
+        expectEqual(try rendered("JK", language: .english, vocabulary: vocabulary), "JK ")
+        vocabulary.add("JK", action: .convert)
+        expectEqual(try rendered("JK", language: .english, vocabulary: vocabulary, known: { _, _ in
+            check(false, "convert rule takes priority over word recognition")
+            return true
+        }), "ОЛ ")
+        vocabulary.remove("JK")
+        vocabulary.remove("ол")
+        vocabulary.remove("api")
+        expectEqual(try rendered("JK", language: .english, vocabulary: vocabulary), "JK ")
+        expectEqual(try rendered("ФЗШ", language: .russian, vocabulary: vocabulary), "ФЗШ ")
+        vocabulary.flush()
+        let reloaded = LayoutVocabulary(defaults: defaults, now: { clock.date })
+        if source == .dictionary { reloaded.importSeed(url: seed) }
+        check(reloaded.action(for: "ОЛ") == nil)
+        check(reloaded.action(for: "API") == nil)
+        expectEqual(try rendered("JK", language: .english, vocabulary: reloaded), "JK ")
+        expectEqual(try rendered("ФЗШ", language: .russian, vocabulary: reloaded), "ФЗШ ")
+    }
+    let vocabulary = LayoutVocabulary(defaults: LearningDefaults())
+    vocabulary.add("ОЛ", action: .convert)
+    expectEqual(try rendered("JK", language: .english, vocabulary: vocabulary), "JK ")
+    vocabulary.add("я", action: .keep)
+    expectEqual(try rendered("z", language: .english, vocabulary: vocabulary), "я ")
+    vocabulary.add("ч", action: .keep)
+    expectEqual(try rendered("x", language: .english, vocabulary: vocabulary), "ч ")
+    expectEqual(try rendered("a", language: .english, vocabulary: vocabulary), "a ")
 }
 
 private func layoutLearningFourthReviewChecks() throws {

@@ -104,9 +104,30 @@ public final class LayoutTable {
             return converted.isEmpty ? String(character) : converted
         }.joined()
     }
+    func language(for event: CGEvent) -> LayoutLanguage? {
+        guard event.type == .keyDown, !LayoutModule.isOwnEvent(event),
+              event.getIntegerValueField(.eventSourceStateID) == Int64(CGEventSourceStateID.hidSystemState.rawValue),
+              event.getIntegerValueField(.eventSourceUnixProcessID) == 0,
+              event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty else { return nil }
+        var units = [UInt16](repeating: 0, count: 8)
+        var count = 0
+        event.keyboardGetUnicodeString(maxStringLength: units.count, actualStringLength: &count, unicodeString: &units)
+        guard count > 0, count <= units.count else { return nil }
+        let text = String(decoding: units.prefix(count), as: UTF16.self)
+        guard text.count == 1, text.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) }) else { return nil }
+        let code = event.getIntegerValueField(.keyboardEventKeycode)
+        guard code >= 0, code < 128 else { return nil }
+        let stroke = LayoutStroke(UInt16(code), flags: event.flags)
+        let matches = LayoutLanguage.allCases.filter { string([stroke], in: $0) == text }
+        return matches.count == 1 ? matches.first : nil
+    }
     public static func current() -> LayoutLanguage? {
         guard Thread.isMainThread else { return LayoutCurrentSource.shared.value }
         return LayoutCurrentSource.shared.read(systemCurrent)
+    }
+    static func current(for event: CGEvent, table: LayoutTable) -> LayoutLanguage? {
+        _ = current()
+        return LayoutCurrentSource.shared.observeTyping(event, table: table)
     }
     static func sourceChanged() -> LayoutLanguage? {
         guard Thread.isMainThread else { return LayoutCurrentSource.shared.value }
@@ -149,6 +170,10 @@ public struct LayoutSourceState {
         previous = nil
         return value
     }
+    public mutating func observeTyping(_ event: CGEvent, table: LayoutTable) -> LayoutLanguage? {
+        guard value != nil, let language = table.language(for: event), language != value else { return value }
+        return observe(language)
+    }
 }
 
 public final class LayoutCurrentSource: @unchecked Sendable {
@@ -163,6 +188,10 @@ public final class LayoutCurrentSource: @unchecked Sendable {
     func observe(_ language: LayoutLanguage?) -> LayoutLanguage? {
         lock.lock(); defer { lock.unlock() }
         return state.observe(language)
+    }
+    func observeTyping(_ event: CGEvent, table: LayoutTable) -> LayoutLanguage? {
+        lock.lock(); defer { lock.unlock() }
+        return state.observeTyping(event, table: table)
     }
     func select(_ language: LayoutLanguage, perform: () -> Bool) -> Bool {
         lock.lock(); defer { lock.unlock() }

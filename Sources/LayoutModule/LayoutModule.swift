@@ -22,7 +22,7 @@ public final class LayoutModule {
     private var retry: Timer?
     private var observers: [NSObjectProtocol] = []
     private var workspaceObserver: NSObjectProtocol?
-    private var sourceObserver: NSObjectProtocol?
+    private var sourceObservers: [NSObjectProtocol] = []
     private var state = LayoutTypingState()
     private lazy var learning = LayoutLearning(vocabulary: settings.layoutVocabulary, settle: { work in DispatchQueue.main.async(execute: work) })
     private var option = OptionGesture()
@@ -97,19 +97,15 @@ public final class LayoutModule {
             self.lock.unlock()
             if self.recording { self.hotkeys.unregister(id: "layout.case") } else { self.refreshHotkey() }
         })
-        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in LayoutFrontmost.shared.update(activated: true); self?.refresh() }
-        sourceObserver = DistributedNotificationCenter.default().addObserver(forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main) { [weak self] _ in
-            guard let self else { return }
-            self.lock.lock(); defer { self.lock.unlock() }
-            let language = LayoutTable.sourceChanged()
-            if self.expectedSource != nil && language == self.expectedSource { self.expectedSource = nil; self.currentLanguage = language }
-            else {
-                let awaitingOwnSource = self.expectedSource != nil
-                self.expectedSource = nil
-                if awaitingOwnSource || language != self.currentLanguage { self.invalidate(reason: .layoutSwitch); self.currentLanguage = language }
-            }
-            self.updateInactive()
+        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            LayoutFrontmost.shared.update(activated: true)
+            self?.refreshSource()
+            self?.refresh()
         }
+        for name in [kTISNotifySelectedKeyboardInputSourceChanged as String, kTISNotifyEnabledKeyboardInputSourcesChanged as String] {
+            sourceObservers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in self?.refreshSource() })
+        }
+        observers.append(NotificationCenter.default.addObserver(forName: NSTextInputContext.keyboardSelectionDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.refreshSource() })
         createTap()
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in self?.createTap() }
         retry = timer
@@ -124,7 +120,8 @@ public final class LayoutModule {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
         if let workspaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver) }
-        if let sourceObserver { DistributedNotificationCenter.default().removeObserver(sourceObserver) }
+        for observer in sourceObservers { DistributedNotificationCenter.default().removeObserver(observer) }
+        sourceObservers.removeAll()
         hotkeys.unregister(id: "layout.case")
         settings.layoutVocabulary.flush()
     }
@@ -136,6 +133,17 @@ public final class LayoutModule {
         retainedQueue.validate(recipient: LayoutFrontmost.shared.activation)
         invalidate(reason: currentPID != LayoutFrontmost.shared.pid ? .appSwitch : nil)
         currentPID = LayoutFrontmost.shared.pid
+        updateInactive()
+    }
+    private func refreshSource() {
+        lock.lock(); defer { lock.unlock() }
+        let language = LayoutTable.sourceChanged()
+        if expectedSource != nil && language == expectedSource { expectedSource = nil; currentLanguage = language }
+        else {
+            let awaitingOwnSource = expectedSource != nil
+            expectedSource = nil
+            if awaitingOwnSource || language != currentLanguage { invalidate(reason: .layoutSwitch); currentLanguage = language }
+        }
         updateInactive()
     }
     public func retryHotkey() { if !hotkeyOK && !recording { refreshHotkey() } }
@@ -282,10 +290,12 @@ public final class LayoutModule {
         return handle(type, event) ? Unmanaged.passUnretained(event) : nil
     }
     private func handle(_ type: CGEventType, _ event: CGEvent, literal: String? = nil) -> Bool {
-        guard !recording, !IsSecureEventInputEnabled(), let language = LayoutTable.current(), let table else { invalidate(); return true }
+        guard !recording, !IsSecureEventInputEnabled(), let table,
+              let language = LayoutTable.current(for: event, table: table) else { invalidate(); return true }
         let pid = LayoutFrontmost.currentPID
         let literal = literal ?? retainedLiteral(event, table: table)
         if currentLanguage != language || currentPID != pid {
+            expectedSource = nil
             invalidate(reason: currentPID != pid ? .appSwitch : .layoutSwitch)
             currentLanguage = language; currentPID = pid
         }
@@ -387,7 +397,7 @@ public final class LayoutModule {
         lock.unlock()
         var answers: [LayoutLanguage: Bool] = [:]
         let rule = LayoutDecision.rule(for: job.candidate.original, command: job.command, vocabulary: settings.layoutVocabulary)
-        let should = rule != .keep && (job.command || job.candidate.shouldConvert(rule: rule) { [self] text, language in
+        let should = rule != .keep && (job.command || job.candidate.shouldConvert(rule: rule, vocabulary: settings.layoutVocabulary) { [self] text, language in
             let known = dictionaryCache.known(text, language: language) {
                 guard let dictionary = dictionaries[language] else { return false }
                 return NSSpellChecker.shared.checkSpelling(of: text, startingAt: 0, language: dictionary, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
