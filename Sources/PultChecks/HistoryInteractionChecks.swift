@@ -26,7 +26,8 @@ import PultSettingsUI
     }
     PultAppearance.system.apply()
     check(NSApp.appearance == nil)
-    let settingsView = SettingsView(settings: settings, clipboard: nil)
+    var permissions = SettingsPermissionState(screenCapture: false, inputMonitoring: false, accessibility: false)
+    let settingsView = SettingsView(settings: settings, clipboard: nil, permissionState: { permissions })
     func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
     let choice = try require(views(settingsView).compactMap { $0 as? NSPopUpButton }.first { $0.identifier?.rawValue == "appearanceChoice" })
     settings.appearance = .light
@@ -36,6 +37,29 @@ import PultSettingsUI
     settingsWindow.contentView = settingsView
     for appearance in [NSAppearance.Name.aqua, .darkAqua] {
         settingsWindow.appearance = NSAppearance(named: appearance)
+        for mask in Array(0..<8) + [0] {
+            let granted = [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0]
+            permissions = SettingsPermissionState(screenCapture: granted[0], inputMonitoring: granted[1], accessibility: granted[2])
+            settingsView.selectSection("general")
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: settingsWindow)
+            settingsView.layoutSubtreeIfNeeded()
+            let grid = try require(views(settingsView).compactMap { $0 as? NSGridView }.first { $0.identifier?.rawValue == "settingsPermissions" })
+            for row in 0..<3 {
+                let status = try require(grid.cell(atColumnIndex: 1, rowIndex: row).contentView)
+                let text = try require(views(status).compactMap { $0 as? NSTextField }.first)
+                expectEqual(text.stringValue, granted[row] ? "Выдано" : "Не выдано")
+                let button = grid.cell(atColumnIndex: 2, rowIndex: row).contentView as? NSButton
+                if granted[row] {
+                    check(button == nil, "granted permission has no settings button after grid insertion, attachment and refresh")
+                } else {
+                    let button = try require(button)
+                    expectEqual(button.title, "Открыть настройки")
+                    expectEqual(button.controlSize, NSControl.ControlSize.small)
+                    check(!button.isHiddenOrHasHiddenAncestor)
+                }
+            }
+            expectEqual(views(grid).compactMap { $0 as? NSButton }.filter { $0.action.map(NSStringFromSelector) == "openPermission:" }.count, granted.filter { !$0 }.count)
+        }
         for section in SettingsView.sections {
             settingsView.selectSection(section.0)
             settingsView.layoutSubtreeIfNeeded()
@@ -118,7 +142,8 @@ import PultSettingsUI
     expectEqual(pendingTrash.frame, originalTrashFrame)
     check(abs(pendingTrash.frame.minX - restore.frame.maxX - 8) < 0.5, "restore sits eight points left of the permanent trash cell")
     let pendingDetail = try require(views(pendingCell).compactMap { $0 as? NSTextField }.first { $0.identifier?.rawValue == "historyTime" })
-    expectEqual(pendingDetail.stringValue, "Откреплено")
+    let pendingRecord = try require(model.records.first { $0.id == pinned })
+    expectEqual(pendingDetail.stringValue, "Откреплено · \(historyTimeText(Date(timeIntervalSince1970: pendingRecord.used)))")
     let pendingCheck = try require(views(pendingCell).first { $0.identifier?.rawValue == "selectionCheckmark" })
     check(!pendingCheck.frame.intersects(restore.frame), "pending multiselection checkmark stays clear of restore")
     let pendingTitle = try require(views(pendingCell).first { $0.identifier?.rawValue == "historyTitle" })
@@ -288,18 +313,31 @@ import PultSettingsUI
     design.search("")
     design.select(ids: [codeID])
     let otherRow = try require(designModel.filtered.firstIndex { $0.id == otherID })
-    func deleteButton(_ row: Int) throws -> NSButton {
+    func designButton(_ row: Int, _ identifier: String) throws -> NSButton {
         let cell = try require(designTable.view(atColumn: 0, row: row, makeIfNecessary: true))
-        return try require(views(cell).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "historyDelete" })
+        return try require(views(cell).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == identifier })
     }
+    func deleteButton(_ row: Int) throws -> NSButton { try designButton(row, "historyDelete") }
     check(try !deleteButton(designTable.selectedRow).isHidden, "selected row exposes delete")
+    check(try !designButton(designTable.selectedRow, "historyPin").isHidden, "selected unpinned row exposes pin")
     check(try deleteButton(otherRow).isHidden, "ordinary row hides delete")
+    let ordinaryPin = try designButton(otherRow, "historyPin")
+    check(ordinaryPin.isHidden, "ordinary unpinned row hides pin")
+    let pinFrame = ordinaryPin.frame
     design.setRowState(active: true, hoveredRow: otherRow)
     check(try !deleteButton(otherRow).isHidden, "hovered row exposes delete")
+    check(!ordinaryPin.isHidden, "hovered unpinned row exposes pin")
+    expectEqual(ordinaryPin.frame, pinFrame)
     expectEqual(try deleteButton(otherRow).toolTip, "Удалить (⌫)")
     design.setRowState(active: true)
     check(try deleteButton(otherRow).isHidden, "delete hides when pointer leaves")
+    check(ordinaryPin.isHidden, "unpinned pin hides when pointer leaves")
+    expectEqual(ordinaryPin.frame, pinFrame)
     design.selectTab(.pinned)
+    design.select(ids: [pinnedID])
+    let pinnedRow = designTable.selectedRow
+    designTable.deselectAll(nil)
+    check(try !designButton(pinnedRow, "historyPin").isHidden, "pinned row keeps its filled pin without hover or selection")
     design.select(ids: [pinnedID])
     let delete = try deleteButton(designTable.selectedRow)
     let hit = delete.convert(NSPoint(x: -3, y: delete.bounds.midY), to: delete.superview?.superview)

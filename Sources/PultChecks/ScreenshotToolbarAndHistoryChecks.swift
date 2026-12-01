@@ -86,13 +86,16 @@ import PultCore
     check(try require(blur.image).isTemplate)
     let tools = buttons.filter { ShotTool.allCases.map(\.title).contains($0.title) }
     expectEqual(tools.map(\.title), [ShotTool.crop, .rectangle, .arrow, .text, .blur, .marker, .pencil, .number].map(\.title))
+    expectEqual(ShotTool.marker.symbol, "highlighter")
+    expectEqual(ShotTool.pencil.symbol, "pencil")
+    check(tools.first { $0.tag == ShotTool.marker.rawValue }?.image != nil)
     let copyButton = try require(buttons.first { $0.title == "Скопировать ⌃C" })
     let saveButton = try require(buttons.first { $0.title == "Сохранить ⌃S" })
     expectEqual(toolbar.bounds.size.height, 96)
     check(!toolbar.subviews.contains { $0 is NSTextField }, "copy action replaces the hint row")
     for (index, control) in toolbar.subviews.enumerated() {
         check(toolbar.bounds.insetBy(dx: 8, dy: 8).contains(control.frame), "toolbar controls stay inside eight point margins")
-        check([CGFloat(24), 72].contains(control.frame.midY), "toolbar has two rows")
+        check([CGFloat(24), 72].contains(control.frame.midY), "toolbar controls align with the two rows")
         for other in toolbar.subviews.dropFirst(index + 1) { check(!control.frame.intersects(other.frame), "toolbar controls never overlap") }
     }
     for button in tools {
@@ -107,10 +110,65 @@ import PultCore
     expectEqual(colors.count, 6)
     for color in colors { expectEqual(color.frame.size, CGSize(width: 32, height: 32)) }
     let widths = try require(toolbar.subviews.compactMap { $0 as? NSSegmentedControl }.first)
-    check(widths.frame.minX - (colors.last?.frame.maxX ?? 0) >= 12)
-    check(saveButton.frame.minX - widths.frame.maxX >= 12)
+    let undo = try require(buttons.first { $0.title == "Отменить" })
+    let redo = try require(buttons.first { $0.title == "Повторить" })
+    let separators = toolbar.subviews.filter { !($0 is NSControl) }.sorted { $0.frame.minX < $1.frame.minX }
+    expectEqual(separators.count, 4)
+    for (separator, left, right) in [(separators[0], tools[0].frame, tools[1].frame), (separators[1], try require(colors.last).frame, widths.frame), (separators[2], tools[7].frame, undo.frame), (separators[3], redo.frame, gear.frame)] {
+        expectEqual(separator.frame.width, CGFloat(1))
+        expectEqual(separator.frame.minX - left.maxX, CGFloat(8))
+        expectEqual(right.minX - separator.frame.maxX, CGFloat(8))
+    }
+    check(separators.allSatisfy { $0.frame.height == 18 })
+    expectEqual(separators[3].frame.midY, saveButton.frame.midY)
+    expectEqual(widths.frame.maxX, redo.frame.maxX)
+    expectEqual(tools[0].frame.minX, colors[0].frame.minX)
+    expectEqual(gear.frame.midY, saveButton.frame.midY)
+    expectEqual(copyButton.frame.minX - gear.frame.maxX, CGFloat(8))
+    expectEqual(saveButton.frame.midY, CGFloat(72))
+    expectEqual(copyButton.frame.midY, CGFloat(24))
+    expectEqual(copyButton.frame.size, saveButton.frame.size)
+    expectEqual(copyButton.frame.minX, saveButton.frame.minX)
+    expectEqual(copyButton.frame.maxX, saveButton.frame.maxX)
+    check(saveButton.isBordered)
+    expectEqual(saveButton.bezelStyle, .regularSquare)
     expectEqual(copyButton.frame.height, 26)
     expectEqual(copyButton.font, NSFont.systemFont(ofSize: 13))
+    expectEqual(widths.font, NSFont.systemFont(ofSize: 13))
+    for index in 0..<widths.segmentCount {
+        let text = (widths.label(forSegment: index) ?? "") as NSString
+        let textWidth = text.size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width
+        check(widths.width(forSegment: index) - 2 - textWidth >= 16, "thickness labels have eight point inner horizontal padding")
+    }
+    let drawingTools: Set<ShotTool> = [.rectangle, .arrow, .text, .marker, .pencil, .number]
+    for tool in ShotTool.allCases {
+        editor.tool = tool
+        let enabled = drawingTools.contains(tool)
+        check(colors.allSatisfy { $0.isEnabled == enabled })
+        expectEqual(widths.isEnabled, enabled)
+        expectEqual(colors.filter { $0.state == .on }.count, enabled ? 1 : 0)
+        expectEqual(widths.selectedSegment, enabled ? 1 : -1)
+    }
+    editor.tool = .blur
+    colors[1].performClick(nil)
+    editor.tool = .rectangle
+    expectEqual(colors.filter { $0.state == .on }.map(\.tag), [0])
+    editor.tool = .text
+    editor.beginText(at: CGPoint(x: 55, y: 160), value: "width change")
+    colors[3].performClick(nil)
+    editor.beginText(at: CGPoint(x: 55, y: 160), value: "pending width change")
+    widths.selectedSegment = 2
+    check(NSApp.sendAction(try require(widths.action), to: widths.target, from: widths))
+    editor.tool = .crop
+    widths.selectedSegment = 0
+    check(NSApp.sendAction(try require(widths.action), to: widths.target, from: widths))
+    editor.tool = .text
+    expectEqual(widths.selectedSegment, 2)
+    expectEqual(colors.filter { $0.state == .on }.map(\.tag), [3])
+    expectEqual(widths.toolTip, "Размер текста")
+    colors[0].performClick(nil)
+    widths.selectedSegment = 1
+    check(NSApp.sendAction(try require(widths.action), to: widths.target, from: widths))
     for theme: NSAppearance.Name in [.aqua, .darkAqua] {
         let appearance = try require(NSAppearance(named: theme))
         appearance.performAsCurrentDrawingAppearance {
@@ -120,6 +178,7 @@ import PultCore
             check(contrast >= 4.5, "selected thickness text meets WCAG contrast in both themes")
         }
         editor.appearance = appearance
+        editor.tool = .rectangle
         for button in [tools[0]] + colors {
             check(!button.isBordered)
             let idleRep = try require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
@@ -127,12 +186,74 @@ import PultCore
             NSGraphicsContext.current = try require(NSGraphicsContext(bitmapImageRep: idleRep))
             appearance.performAsCurrentDrawingAppearance { button.draw(button.bounds) }
             NSGraphicsContext.restoreGraphicsState()
-            check(try require(idleRep.colorAt(x: 3, y: 16)).alphaComponent < 0.01, "idle tools and swatches have no permanent tile")
+            check(try require(idleRep.colorAt(x: 1, y: 16)).alphaComponent < 0.01, "idle tools and swatches have no permanent tile")
         }
-        let rep = try require(toolbar.bitmapImageRepForCachingDisplay(in: toolbar.bounds))
-        appearance.performAsCurrentDrawingAppearance { toolbar.cacheDisplay(in: toolbar.bounds, to: rep) }
+        func captureToolbar() throws -> NSBitmapImageRep {
+            let rep = try require(toolbar.bitmapImageRepForCachingDisplay(in: toolbar.bounds))
+            appearance.performAsCurrentDrawingAppearance { toolbar.cacheDisplay(in: toolbar.bounds, to: rep) }
+            return rep
+        }
+        var rep = try captureToolbar()
         func color(_ point: CGPoint) throws -> NSColor {
             try require(rep.colorAt(x: Int(point.x * CGFloat(rep.pixelsWide) / toolbar.bounds.width), y: Int((toolbar.bounds.height - point.y) * CGFloat(rep.pixelsHigh) / toolbar.bounds.height))?.usingColorSpace(.sRGB))
+        }
+        func contrast(_ first: NSColor, _ second: NSColor) -> CGFloat {
+            let a = ShotToolbarStyle.luminance(first), b = ShotToolbarStyle.luminance(second)
+            return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        }
+        for button in colors {
+            let panel = try color(CGPoint(x: button.frame.midX, y: button.frame.midY + 15))
+            let edges = try stride(from: CGFloat(7), through: 8, by: 0.25).map { offset in
+                contrast(try color(CGPoint(x: button.frame.midX, y: button.frame.midY + offset)), panel)
+            }
+            check(try require(edges.max()) >= 3, "each swatch border contrasts with rendered panel in both themes")
+            if button.state == .on {
+                let ring = try stride(from: CGFloat(12), through: 13, by: 0.25).map { offset in
+                    contrast(try color(CGPoint(x: button.frame.midX, y: button.frame.midY + offset)), panel)
+                }
+                check(try require(ring.max()) >= 3, "selected color ring outline contrasts with rendered panel in both themes")
+            }
+        }
+        let activeColors = try colors.map { try color(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+        for tool: ShotTool in [.crop, .blur] {
+            editor.tool = tool
+            rep = try captureToolbar()
+            for (index, button) in colors.enumerated() {
+                let panel = try color(CGPoint(x: button.frame.midX, y: button.frame.midY + 15))
+                let ring = try color(CGPoint(x: button.frame.midX, y: button.frame.midY + 12.5))
+                check(contrast(ring, panel) <= 1.05, "inapplicable colors have no selection ring")
+                let disabled = try color(CGPoint(x: button.frame.midX, y: button.frame.midY))
+                func distance(_ value: NSColor) -> CGFloat {
+                    abs(value.redComponent - panel.redComponent) + abs(value.greenComponent - panel.greenComponent) + abs(value.blueComponent - panel.blueComponent)
+                }
+                check(distance(disabled) < distance(activeColors[index]), "inapplicable color swatches are visibly dimmed")
+            }
+        }
+        if theme == .aqua {
+            let panel = ShotToolbarStyle.luminance(try color(CGPoint(x: gear.frame.minX + 2, y: gear.frame.midY)))
+            for control in [undo, redo, widths] as [NSControl] {
+                let enabled = control.isEnabled
+                control.isEnabled = false
+                rep = try captureToolbar()
+                var lowest = panel, highest = panel
+                for y in Int(control.frame.minY + 4)..<Int(control.frame.maxY - 4) {
+                    for x in Int(control.frame.minX + 4)..<Int(control.frame.maxX - 4) {
+                        let value = ShotToolbarStyle.luminance(try color(CGPoint(x: x, y: y)))
+                        lowest = min(lowest, value); highest = max(highest, value)
+                    }
+                }
+                check(lowest < panel - 0.015 && highest < panel + 0.02, "disabled controls darken the light panel without bright glyphs")
+                control.isEnabled = enabled
+            }
+            let separator = try color(CGPoint(x: separators[3].frame.midX, y: separators[3].frame.midY))
+            check(ShotToolbarStyle.luminance(separator) < panel, "light separators recede without a white line")
+            rep = try captureToolbar()
+        }
+        for button in [saveButton, copyButton] {
+            let panel = try color(CGPoint(x: button.frame.minX - 2, y: button.frame.midY))
+            for point in [CGPoint(x: button.frame.minX + 1, y: button.frame.midY), CGPoint(x: button.frame.maxX - 2, y: button.frame.midY), CGPoint(x: button.frame.midX, y: button.frame.minY + 1), CGPoint(x: button.frame.midX, y: button.frame.maxY - 2)] {
+                check(contrast(try color(point), panel) > 1.03, "both action bezels reach their common visible edges")
+            }
         }
         let selected = try color(CGPoint(x: blur.frame.minX + 3, y: blur.frame.midY))
         let idle = try color(CGPoint(x: tools[0].frame.minX + 3, y: tools[0].frame.midY))
@@ -148,14 +269,13 @@ import PultCore
             check(white > 5, "selected tool and primary action have white foregrounds in both themes")
         }
         copyButton.highlight(true)
-        appearance.performAsCurrentDrawingAppearance { toolbar.cacheDisplay(in: toolbar.bounds, to: rep) }
+        rep = try captureToolbar()
         let pressed = try color(CGPoint(x: copyButton.frame.minX + 8, y: copyButton.frame.midY))
         copyButton.highlight(false)
-        appearance.performAsCurrentDrawingAppearance { toolbar.cacheDisplay(in: toolbar.bounds, to: rep) }
+        rep = try captureToolbar()
         let normal = try color(CGPoint(x: copyButton.frame.minX + 8, y: copyButton.frame.midY))
         check(abs(pressed.redComponent - normal.redComponent) + abs(pressed.greenComponent - normal.greenComponent) + abs(pressed.blueComponent - normal.blueComponent) > 0.02, "primary action retains visible press feedback")
     }
-    check(copyButton.frame.minX > saveButton.frame.maxX)
     check(copyButton.action == NSSelectorFromString("doneAction"), "copy button uses the existing completion path")
     editor.beginText(at: CGPoint(x: 55, y: 160), value: "pending")
     gear.performClick(nil)

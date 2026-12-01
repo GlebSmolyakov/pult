@@ -6,6 +6,20 @@ import Carbon.HIToolbox
 import ScreenshotModule
 import UniformTypeIdentifiers
 
+public struct SettingsPermissionState {
+    public let screenCapture: Bool
+    public let inputMonitoring: Bool
+    public let accessibility: Bool
+    public init(screenCapture: Bool, inputMonitoring: Bool, accessibility: Bool) {
+        self.screenCapture = screenCapture
+        self.inputMonitoring = inputMonitoring
+        self.accessibility = accessibility
+    }
+    public static var current: Self {
+        Self(screenCapture: CGPreflightScreenCaptureAccess(), inputMonitoring: CGPreflightListenEventAccess(), accessibility: AXIsProcessTrusted())
+    }
+}
+
 @MainActor private func settingsTypography(_ view: NSView) {
     if let control = view as? NSControl {
         control.font = .systemFont(ofSize: 13, weight: control.identifier?.rawValue == "settingsSectionHeading" ? .semibold : .regular)
@@ -212,8 +226,9 @@ import UniformTypeIdentifiers
     private let pause = NSButton(checkboxWithTitle: "Приостановить запись", target: nil, action: nil)
     private let permissions = NSStackView()
     private let appearanceChoice = NSPopUpButton()
-    init(settings: PultSettings, canClear: Bool, clear: @escaping () -> Void) {
-        self.settings = settings; self.clear = clear
+    private let permissionState: () -> SettingsPermissionState
+    init(settings: PultSettings, canClear: Bool, clear: @escaping () -> Void, permissionState: @escaping () -> SettingsPermissionState) {
+        self.settings = settings; self.clear = clear; self.permissionState = permissionState
         super.init(height: 386)
         login.target = self; login.action = #selector(toggleLogin)
         pause.target = self; pause.action = #selector(togglePause)
@@ -243,21 +258,33 @@ import UniformTypeIdentifiers
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         pause.state = settings.recordingPaused ? .on : .off
         permissions.arrangedSubviews.forEach { permissions.removeArrangedSubview($0); $0.removeFromSuperview() }
-        let values = [("Запись экрана", CGPreflightScreenCaptureAccess(), "Privacy_ScreenCapture"),
-                      ("Мониторинг ввода", CGPreflightListenEventAccess(), "Privacy_ListenEvent"),
-                      ("Универсальный доступ", AXIsProcessTrusted(), "Privacy_Accessibility")]
+        let current = permissionState()
+        let values = [("Запись экрана", current.screenCapture, "Privacy_ScreenCapture"),
+                      ("Мониторинг ввода", current.inputMonitoring, "Privacy_ListenEvent"),
+                      ("Универсальный доступ", current.accessibility, "Privacy_Accessibility")]
         let grid = NSGridView(views: values.map { title, granted, pane in
             let label = NSTextField(labelWithString: title); label.alignment = .right
             let state = NSTextField(labelWithString: granted ? "Выдано" : "Не выдано")
-            state.textColor = granted ? .secondaryLabelColor : .labelColor
-            let button = NSButton(title: "Открыть настройки macOS", target: self, action: #selector(openPermission(_:)))
+            state.textColor = .labelColor
+            let icon = NSImageView()
+            icon.image = NSImage(systemSymbolName: granted ? "checkmark.circle.fill" : "exclamationmark.circle", accessibilityDescription: nil)
+            icon.contentTintColor = granted ? .systemGreen : .systemOrange
+            icon.symbolConfiguration = .init(pointSize: 14, weight: .regular)
+            icon.widthAnchor.constraint(equalToConstant: 14).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: 14).isActive = true
+            let status = NSStackView(views: [icon, state])
+            status.alignment = .centerY
+            status.spacing = 6
+            guard !granted else { return [label, status, NSGridCell.emptyContentView] }
+            let button = NSButton(title: "Открыть настройки", target: self, action: #selector(openPermission(_:)))
             button.identifier = NSUserInterfaceItemIdentifier(pane)
-            button.isHidden = granted
             button.controlSize = .small
-            return [label, state, button]
+            return [label, status, button]
         })
+        grid.identifier = NSUserInterfaceItemIdentifier("settingsPermissions")
         grid.columnSpacing = 16; grid.rowSpacing = 12; grid.yPlacement = .center
         grid.column(at: 0).width = 180; grid.column(at: 0).xPlacement = .trailing
+        grid.column(at: 1).xPlacement = .leading; grid.column(at: 2).xPlacement = .leading
         settingsTypography(grid)
         permissions.addArrangedSubview(grid)
     }
@@ -398,10 +425,10 @@ import UniformTypeIdentifiers
         return toolbar
     }()
     private var activationObserver: NSObjectProtocol?
-    public init(settings: PultSettings, clipboard: ClipboardModule?, clearHistory: @escaping () -> Void = {}, applications: [String: SettingsApplication] = [:]) {
+    public init(settings: PultSettings, clipboard: ClipboardModule?, clearHistory: @escaping () -> Void = {}, applications: [String: SettingsApplication] = [:], permissionState: @escaping () -> SettingsPermissionState = { .current }) {
         snippetSettings = SnippetSettingsView(clipboard: clipboard)
         super.init(frame: NSRect(x: 0, y: 0, width: 620, height: 386))
-        pages = ["general": GeneralSettingsView(settings: settings, canClear: clipboard != nil, clear: clearHistory),
+        pages = ["general": GeneralSettingsView(settings: settings, canClear: clipboard != nil, clear: clearHistory, permissionState: permissionState),
                  "clipboard": ClipboardSettingsView(settings: settings, snippets: snippetSettings, applications: applications),
                  "screenshots": ScreenshotSettingsView(settings: settings), "layout": LayoutSettingsView(settings: settings, applications: applications)]
         selectSection("general")

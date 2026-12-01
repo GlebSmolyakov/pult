@@ -285,7 +285,8 @@ private final class PreviewRequests: @unchecked Sendable {
         } else { low = 1 }
         let scale = low * (isHighlighted ? 0.9 : 1)
         NSColor(srgbRed: accent.redComponent * scale, green: accent.greenComponent * scale, blue: accent.blueComponent * scale, alpha: 1).setFill()
-        NSBezierPath(roundedRect: controlView.alignmentRect(forFrame: frame), xRadius: 5, yRadius: 5).fill()
+        let body = controlView.alignmentRect(forFrame: frame).insetBy(dx: 0, dy: -1).offsetBy(dx: 0, dy: -0.5)
+        NSBezierPath(roundedRect: body, xRadius: 5, yRadius: 5).fill()
     }
     override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
         guard isEnabled, controlView.window?.isKeyWindow != true || !NSApp.isActive else { return super.drawTitle(title, withFrame: frame, in: controlView) }
@@ -948,7 +949,8 @@ private final class PreviewRequests: @unchecked Sendable {
                 title = host + url.percentEncodedPath
             }
             cell.setTitle(historySearchTitle(String(title.prefix(4000)), query: model.query), query: model.query)
-            cell.detail.stringValue = model.isPendingUnpin(record) ? "Откреплено" : historyTimeText(Date(timeIntervalSince1970: record.used))
+            let copiedAt = historyTimeText(Date(timeIntervalSince1970: record.used))
+            cell.detail.stringValue = model.isPendingUnpin(record) ? "Откреплено · \(copiedAt)" : copiedAt
             cell.type.image = typeSymbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
             cell.type.isHidden = cell.type.image == nil
             let ordinal = rows[...row].filter { $0.selectable }.count
@@ -958,7 +960,8 @@ private final class PreviewRequests: @unchecked Sendable {
             cell.onPin = { [weak self] in self?.model.togglePin(record) }
             cell.onDelete = { [weak self] in self?.deleteValues([.clip(record)]) }
             cell.pendingUnpin = model.isPendingUnpin(record)
-            cell.pin.isHidden = record.expires != nil || cell.pendingUnpin
+            cell.canPin = record.expires == nil
+            cell.pinned = model.isPinned(record)
             return cell
         }
     }
@@ -1227,14 +1230,19 @@ private final class PreviewRequests: @unchecked Sendable {
     var onPin: (() -> Void)?
     var onDelete: (() -> Void)? { didSet { updateActionVisibility() } }
     var showsActions = false { didSet { updateActionVisibility() } }
-    private func updateActionVisibility() { trash.isHidden = !showsActions || onDelete == nil }
+    var canPin = false { didSet { updateActionVisibility() } }
+    var pinned = false { didSet { updateActionVisibility() } }
+    private func updateActionVisibility() {
+        trash.isHidden = !showsActions || onDelete == nil
+        pin.isHidden = !canPin || pendingUnpin || (!pinned && !showsActions)
+    }
     var pendingUnpin = false {
         didSet {
             restore.isHidden = !pendingUnpin
             checkBeforeTrash.isActive = !pendingUnpin
             checkBeforeRestore.isActive = pendingUnpin
             titleTrailing.constant = pendingUnpin ? -104 : -32
-            pin.isHidden = pendingUnpin
+            updateActionVisibility()
             updateColors()
         }
     }

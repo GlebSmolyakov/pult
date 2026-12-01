@@ -42,6 +42,7 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
     private var colorButtons: [NSButton] = []
     private var undoButton: NSButton!
     private var redoButton: NSButton!
+    private var widthControl: ShotWidthControl!
     private let colors: [NSColor] = [.systemRed, .systemYellow, .systemGreen, .systemBlue, .black, .white]
     private let colorNames = ["Красный", "Жёлтый", "Зелёный", "Синий", "Чёрный", "Белый"]
     private var isEditing: Bool { history.state.selection.width > 0 && !selectingPreview }
@@ -117,8 +118,15 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
         toolbar.wantsLayer = true; toolbar.layer?.cornerRadius = 12
         toolbar.layer?.borderWidth = 1; toolbar.layer?.borderColor = NSColor.separatorColor.cgColor
         addSubview(toolbar)
+        for frame in [CGRect(x: 48, y: 63, width: 1, height: 18), CGRect(x: 343, y: 63, width: 1, height: 18), CGRect(x: 208, y: 15, width: 1, height: 18), CGRect(x: 429, y: 63, width: 1, height: 18)] {
+            toolbar.addSubview(ShotToolbarSeparator(frame: frame))
+        }
         for (index, t) in ShotToolbarStyle.tools.enumerated() {
-            let b = button(t.title, symbol: t.symbol, action: #selector(chooseTool(_:)), frame: CGRect(x: 8 + CGFloat(index) * 36, y: 56, width: 32, height: 32))
+            let x = index == 0 ? 8 : 57 + CGFloat(index - 1) * 41
+            let b = button(t.title, symbol: t.symbol, action: #selector(chooseTool(_:)), frame: CGRect(x: x, y: 56, width: 32, height: 32))
+            if t == .marker {
+                b.image = NSImage(systemSymbolName: "highlighter", accessibilityDescription: t.title)?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 16, weight: .regular))
+            }
             if t == .blur {
                 b.image = ScreenshotIcons.blur()
                 b.toolTip = "Размытие — скрыть текст"
@@ -126,28 +134,39 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
             }
             b.tag = t.rawValue; b.setButtonType(.toggle); toolButtons.append(b)
         }
-        undoButton = button("Отменить", symbol: "arrow.uturn.backward", action: #selector(undoAction), frame: CGRect(x: 312, y: 56, width: 32, height: 32))
-        redoButton = button("Повторить", symbol: "arrow.uturn.forward", action: #selector(redoAction), frame: CGRect(x: 348, y: 56, width: 32, height: 32))
+        undoButton = button("Отменить", symbol: "arrow.uturn.backward", action: #selector(undoAction), frame: CGRect(x: 352, y: 56, width: 32, height: 32))
+        redoButton = button("Повторить", symbol: "arrow.uturn.forward", action: #selector(redoAction), frame: CGRect(x: 389, y: 56, width: 32, height: 32))
         for index in colors.indices {
             let b = button(colorNames[index], action: #selector(chooseColor(_:)), frame: CGRect(x: 8 + CGFloat(index) * 32, y: 8, width: 32, height: 32))
             (b as? ShotToolbarButton)?.swatch = colors[index]
             b.tag = index; b.setButtonType(.toggle); colorButtons.append(b)
         }
         let widths = ShotWidthControl(labels: ["Тонко", "Средне", "Толсто"], trackingMode: .selectOne, target: self, action: #selector(chooseWidth(_:)))
-        widths.frame = CGRect(x: 212, y: 8, width: 156, height: 32); widths.selectedSegment = 1
-        for index in 0..<3 { widths.setWidth(52, forSegment: index) }
+        widths.frame = CGRect(x: 217, y: 8, width: 204, height: 32); widths.selectedSegment = 1
+        widths.font = .systemFont(ofSize: 13)
+        for index in 0..<3 { widths.setWidth(68, forSegment: index) }
+        widthControl = widths
         widths.focusRingType = .exterior
         widths.toolTip = "Толщина штриха"; widths.setAccessibilityLabel("Толщина штриха"); toolbar.addSubview(widths)
-        _ = button("Сохранить ⌃S", action: #selector(saveAction), frame: CGRect(x: 380, y: 11, width: 124, height: 26))
-        let copy = button("Скопировать ⌃C", action: #selector(doneAction), frame: CGRect(x: 512, y: 11, width: 148, height: 26))
+        let save = button("Сохранить ⌃S", action: #selector(saveAction), frame: CGRect(x: 478, y: 59, width: 148, height: 26))
+        save.cell = ShotSecondaryButtonCell(textCell: save.title)
+        save.target = self; save.action = #selector(saveAction); save.font = .systemFont(ofSize: 13)
+        save.setButtonType(.momentaryPushIn)
+        save.bezelStyle = .regularSquare; save.isBordered = true
+        let copy = button("Скопировать ⌃C", action: #selector(doneAction), frame: CGRect(x: 478, y: 11, width: 148, height: 26))
         (copy as? ShotToolbarButton)?.primary = true
         copy.toolTip = "Скопировать и закрыть"
         copy.setAccessibilityLabel("Скопировать и закрыть, Control C")
-        _ = button("Настройки", symbol: "gearshape", action: #selector(settingsAction), frame: CGRect(x: 628, y: 56, width: 32, height: 32))
+        _ = button("Настройки", symbol: "gearshape", action: #selector(settingsAction), frame: CGRect(x: 438, y: 56, width: 32, height: 32))
     }
     private func updateButtons() {
         for b in toolButtons { b.state = b.tag == tool.rawValue ? .on : .off; b.needsDisplay = true }
-        for b in colorButtons { b.state = colors[b.tag] == color ? .on : .off; b.needsDisplay = true }
+        for b in colorButtons { b.isEnabled = tool.usesColor; b.state = tool.usesColor && colors[b.tag] == color ? .on : .off; b.needsDisplay = true }
+        widthControl.isEnabled = tool.usesWidth
+        widthControl.selectedSegment = tool.usesWidth ? ([CGFloat(1.5), 3, 6].firstIndex(of: strokeWidth) ?? 1) : -1
+        widthControl.toolTip = tool == .text ? "Размер текста" : tool == .number ? "Размер метки" : "Толщина штриха"
+        widthControl.setAccessibilityLabel(widthControl.toolTip)
+        widthControl.needsDisplay = true
         undoButton?.isEnabled = history.canUndo; redoButton?.isEnabled = history.canRedo
     }
     private func positionToolbar() {
@@ -166,8 +185,12 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
         window?.invalidateCursorRects(for: self)
     }
     @objc private func chooseTool(_ sender: NSButton) { commitText(); tool = ShotTool(rawValue: sender.tag) ?? .crop; window?.makeFirstResponder(self) }
-    @objc private func chooseColor(_ sender: NSButton) { commitText(); color = colors[sender.tag]; updateButtons() }
-    @objc private func chooseWidth(_ sender: NSSegmentedControl) { commitText(); strokeWidth = [CGFloat(1.5), 3, 6][sender.selectedSegment]; sender.needsDisplay = true }
+    @objc private func chooseColor(_ sender: NSButton) { guard tool.usesColor && sender.isEnabled else { return }; commitText(); color = colors[sender.tag]; updateButtons() }
+    @objc private func chooseWidth(_ sender: NSSegmentedControl) {
+        guard tool.usesWidth && sender.isEnabled && (0..<3).contains(sender.selectedSegment) else { return }
+        let width = [CGFloat(1.5), 3, 6][sender.selectedSegment]
+        commitText(); strokeWidth = width; updateButtons()
+    }
     @objc private func undoAction() { commitText(); history.undo(); refresh() }
     @objc private func redoAction() { commitText(); history.redo(); refresh() }
     @objc private func saveAction() { finish(save: true) }
@@ -251,7 +274,7 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
     public func beginText(at p: CGPoint, value: String = "") {
         commitText(); textOrigin = p
         let f = NSTextField(string: value)
-        f.font = NSFont.systemFont(ofSize: 17 + strokeWidth * 2, weight: .semibold)
+        f.font = NSFont.systemFont(ofSize: 17 + strokeWidth * 2, weight: .medium)
         f.placeholderString = "Введите текст"
         f.frame = CGRect(x: p.x, y: p.y, width: max(40, min(360, bounds.maxX - p.x)), height: 34 + strokeWidth * 2)
         f.delegate = self; f.isEditable = true; f.isSelectable = true

@@ -62,6 +62,29 @@ private func shotPixel(_ rep: NSBitmapImageRep, x: Int, y: Int) -> [UInt8] {
     }
     let original = try shotFixture()
     try screenshotWorkflowChecks(image: original)
+    for scale: CGFloat in [1, 2] {
+        for background: NSColor in [.clear, .white, .black] {
+            let rep = try require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(200 * scale), pixelsHigh: Int(60 * scale), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            rep.size = CGSize(width: 200, height: 60)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = try require(NSGraphicsContext(bitmapImageRep: rep))
+            background.setFill(); CGRect(x: 0, y: 0, width: 200, height: 60).fill(using: .copy)
+            ShotRenderer.drawAnnotations([ShotAnnotation(tool: .text, points: [CGPoint(x: 12, y: 16)], color: .red, text: "Согласовать")])
+            NSGraphicsContext.restoreGraphicsState()
+            var solid = 0, softShadow = 0, paleEdge = 0
+            for y in 0..<rep.pixelsHigh {
+                for x in 0..<rep.pixelsWide {
+                    let pixel = try require(rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                    if pixel.alphaComponent > 0.95 && pixel.redComponent > 0.95 && max(pixel.greenComponent, pixel.blueComponent) < 0.02 { solid += 1 }
+                    if background == .clear && pixel.alphaComponent > 0.02 && pixel.alphaComponent < 0.5 && pixel.redComponent < 0.1 { softShadow += 1 }
+                    if background != .white && pixel.alphaComponent > 0.02 && max(pixel.greenComponent, pixel.blueComponent) > 0.05 { paleEdge += 1 }
+                }
+            }
+            check(solid > 50, "text has a solid selected-color fill on light and dark backgrounds at both scales")
+            check(paleEdge == 0, "red text has no pale outline or extra contour")
+            if background == .clear { check(softShadow > 20, "text has a soft shadow beyond its solid fill") }
+        }
+    }
     let before = try ShotRenderer.bitmap(original)
     let privacy = CGRect(x: 20, y: 12, width: 43, height: 35)
     let sanitized = try ShotRenderer.pixelated(original, regions: [privacy], blockSize: 18)

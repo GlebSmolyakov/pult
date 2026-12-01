@@ -10,7 +10,9 @@ public struct ShotCaptureScope {
 public enum ShotTool: Int, CaseIterable {
     case crop, rectangle, arrow, text, blur, pencil, marker, number
     public var title: String { ["Правка области", "Рамка", "Стрелка", "Текст", "Размытие", "Карандаш", "Маркер", "Номер"][rawValue] }
-    public var symbol: String { ["crop", "rectangle", "arrow.up.right", "textformat", "textformat", "pencil.tip", "highlighter", "1.circle"][rawValue] }
+    public var symbol: String { ["crop", "rectangle", "arrow.up.right", "textformat", "textformat", "pencil", "highlighter", "1.circle"][rawValue] }
+    public var usesColor: Bool { self != .crop && self != .blur }
+    public var usesWidth: Bool { self != .crop && self != .blur }
 }
 
 public enum ShotHandle: Int, CaseIterable {

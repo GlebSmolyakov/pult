@@ -329,7 +329,9 @@ private final class FrameDefaults: UserDefaults {
             settingsWindow.isReleasedWhenClosed = false
             settingsWindow.title = "Настройки Пульта"
             settingsWindow.appearance = appearance
-            let settingsView = SettingsView(settings: settings, clipboard: clipboard, applications: applications)
+            let settingsView = SettingsView(settings: settings, clipboard: clipboard, applications: applications, permissionState: {
+                SettingsPermissionState(screenCapture: true, inputMonitoring: false, accessibility: false)
+            })
             settingsView.selectSection(section.0)
             settingsWindow.contentView = settingsView
             settingsWindow.becomeKey()

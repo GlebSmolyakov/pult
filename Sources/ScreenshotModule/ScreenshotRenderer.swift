@@ -104,9 +104,10 @@ public enum ShotRenderer {
                 path.stroke()
             case .text:
                 let shadow = NSShadow()
-                shadow.shadowBlurRadius = 3; shadow.shadowOffset = .zero; shadow.shadowColor = NSColor.black.withAlphaComponent(0.75)
-                let font = NSFont.systemFont(ofSize: 17 + a.width * 2, weight: .semibold)
-                (a.text as NSString).draw(at: start, withAttributes: [.font: font, .foregroundColor: a.color, .strokeColor: NSColor.white, .strokeWidth: -3, .shadow: shadow])
+                let ink: NSColor = ShotToolbarStyle.luminance(a.color) < 0.1 ? .white : .black
+                shadow.shadowBlurRadius = 3; shadow.shadowOffset = CGSize(width: 0, height: -1); shadow.shadowColor = ink.withAlphaComponent(0.45)
+                let font = NSFont.systemFont(ofSize: 17 + a.width * 2, weight: .medium)
+                (a.text as NSString).draw(at: start, withAttributes: [.font: font, .foregroundColor: a.color, .shadow: shadow])
             case .number:
                 let radius = 13 + a.width
                 let circle = NSBezierPath(ovalIn: CGRect(x: start.x - radius, y: start.y - radius, width: radius * 2, height: radius * 2))
