@@ -43,3 +43,10 @@
 Раскладки: Russian (PC) `com.apple.keylayout.RussianWin` и ABC `com.apple.keylayout.ABC`.
 Автоматика выключена в: Terminal, iTerm2, PhpStorm, VS Code, IntelliJ IDEA CE (`disabledApps`).
 Своих правил в словаре Punto нет. Источник — `~/Library/Preferences/ru.yandex.punto.plist`.
+
+Выключение системного ⇧⌘6 (проверено 01.12.2026, macOS 27.0.1): запись `enabled = 0` в
+`com.apple.symbolichotkeys` для id 31 и 181 плюс `activateSettings -u` живой сеанс НЕ подхватывает —
+WindowServer продолжает запускать системный `screencapture`, его окно выделения ложится поверх окна
+снимка Пульта. В текущем сеансе выключение применяет `CGSSetSymbolicHotKeyEnabled(id, false)` из
+SkyLight (или снятие галочки в «Клавиатура → Сочетания клавиш → Снимки экрана»); после перезахода
+действует запись в настройках.
