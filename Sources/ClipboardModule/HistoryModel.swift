@@ -11,7 +11,13 @@ public enum HistoryTab: Int, Sendable {
 
 @MainActor public final class HistoryModel: ObservableObject {
     @Published public var records: [ClipRecord] = [] {
-        didSet { clampSelection(); onChange?() }
+        didSet {
+            let identities = Set(records.map(\.identity))
+            presentationTabs = presentationTabs.filter { identities.contains($0.key) }
+            pendingPins = pendingPins.filter { identities.contains($0.key) }
+            clampSelection()
+            onChange?()
+        }
     }
     @Published public var snippets: [Snippet] = [] { didSet { onSnippetsChange?(); onChange?() } }
     var onSnippetsChange: (() -> Void)?
@@ -39,16 +45,79 @@ public enum HistoryTab: Int, Sendable {
         failedThumbnails.countLimit = 256
     }
 
+    private var presentationTabs: [ClipIdentity: Set<Int>] = [:]
+    private var pendingPins: [ClipIdentity: (pinned: Bool, generation: UUID)] = [:]
+    private var presentationID: UUID?
+
+    func beginPresentation() {
+        guard presentationID == nil else { return }
+        presentationTabs.removeAll()
+        presentationID = UUID()
+    }
+
+    func endPresentation() {
+        let session = presentationID
+        presentationID = nil
+        presentationTabs.removeAll()
+        if let session {
+            let store = store
+            workQueue.async { [weak self] in
+                do { try store.releasePresentation(session) }
+                catch { self?.logStoreFailure() }
+            }
+        }
+        onChange?()
+    }
+
+    func togglePin(_ record: ClipRecord) {
+        let identity = record.identity
+        guard record.expires == nil, records.contains(where: { $0.identity == identity }) else { return }
+        if presentationID != nil { presentationTabs[identity, default: []].insert(tab.rawValue) }
+        let pinned = !isPinned(record)
+        let generation = UUID()
+        pendingPins[identity] = (pinned, generation)
+        onChange?()
+        let store = store
+        let session = presentationID
+        workQueue.async { [weak self] in
+            do {
+                try store.setPinned(record, pinned, retainingFor: session)
+                let records = try store.list()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if self.pendingPins[identity]?.generation == generation { self.pendingPins.removeValue(forKey: identity) }
+                    self.records = records
+                }
+            } catch {
+                self?.logStoreFailure()
+                let records = try? store.list()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if self.pendingPins[identity]?.generation == generation { self.pendingPins.removeValue(forKey: identity) }
+                    if let records { self.records = records }
+                    else { self.onChange?() }
+                    self.onFailure?()
+                }
+            }
+        }
+    }
+
+    func isPinned(_ record: ClipRecord) -> Bool { pendingPins[record.identity]?.pinned ?? record.pinned }
+
+    func isPendingUnpin(_ record: ClipRecord) -> Bool {
+        tab == .pinned && presentationTabs[record.identity]?.contains(HistoryTab.pinned.rawValue) == true && !isPinned(record)
+    }
+
     public var filtered: [ClipRecord] { matchingRecords(in: tab) }
 
     public var pinnedCount: Int {
-        records.filter { $0.pinned && ($0.expires == nil || $0.expires! > Date().timeIntervalSince1970) }.count
+        records.filter { isPinned($0) && ($0.expires == nil || $0.expires! > Date().timeIntervalSince1970) }.count
     }
 
     public func matchingRecords(in tab: HistoryTab) -> [ClipRecord] {
         let words = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         return records.filter { record in
-            guard record.pinned == (tab == .pinned) else { return false }
+            guard isPinned(record) == (tab == .pinned) || presentationTabs[record.identity]?.contains(tab.rawValue) == true else { return false }
             guard record.expires == nil || record.expires! > Date().timeIntervalSince1970 else { return false }
             let text = String(record.text.prefix(4000))
             return words.allSatisfy { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
@@ -110,7 +179,7 @@ public enum HistoryTab: Int, Sendable {
 
     func changeSelectedPin() {
         guard let record = selected else { return }
-        mutate { try $0.setPinned(id: record.id, !record.pinned) }
+        togglePin(record)
     }
 
     func deleteSelected() {

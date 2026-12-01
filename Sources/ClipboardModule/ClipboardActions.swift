@@ -12,32 +12,55 @@ public func correctedLayout(_ text: String) -> String {
     return String(text.map { mapping[$0] ?? $0 })
 }
 
-public func cleanedLinks(_ text: String) -> String {
-    guard let pattern = try? NSRegularExpression(pattern: "https?://[^\\s<>\\\"]+", options: .caseInsensitive) else { return text }
-    var result = text
-    for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
-        guard let range = Range(match.range, in: result) else { continue }
-        let original = String(result[range])
-        var address = original
-        var suffix = ""
-        let standalone = text.trimmingCharacters(in: .whitespacesAndNewlines) == original
-        if !standalone {
-            while let last = address.last, ".,;!)]}".contains(last) { suffix.insert(address.removeLast(), at: suffix.startIndex) }
-        }
-        guard let question = address.firstIndex(of: "?"), question < (address.firstIndex(of: "#") ?? address.endIndex), URL(string: address)?.host != nil else { continue }
-        let fragment = address[question...].firstIndex(of: "#") ?? address.endIndex
-        let query = address[address.index(after: question)..<fragment]
-        let removed: Set<String> = ["fbclid", "gclid", "yclid", "_openstat", "mc_cid", "mc_eid", "igshid", "si", "ysclid", "spm"]
-        let kept = query.split(separator: "&", omittingEmptySubsequences: false).filter { part in
-            let raw = String(part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
-            let name = (raw.removingPercentEncoding ?? raw).lowercased()
-            return !name.hasPrefix("utm_") && !removed.contains(name)
-        }
-        guard kept.count != query.split(separator: "&", omittingEmptySubsequences: false).count else { continue }
-        let newQuery = kept.joined(separator: "&")
-        result.replaceSubrange(range, with: String(address[..<question]) + (newQuery.isEmpty ? "" : "?" + newQuery) + address[fragment...] + suffix)
+private let linkPattern = try! NSRegularExpression(pattern: "https?://[^\\s<>\\\"]+", options: .caseInsensitive)
+
+private func cleanedAddress(_ original: String, standalone: Bool) -> String? {
+    var address = original
+    var suffix = ""
+    if !standalone {
+        while let last = address.last, ".,;!)]}".contains(last) { suffix.insert(address.removeLast(), at: suffix.startIndex) }
     }
-    return result
+    guard let question = address.firstIndex(of: "?"), question < (address.firstIndex(of: "#") ?? address.endIndex), URL(string: address)?.host != nil else { return nil }
+    let fragment = address[question...].firstIndex(of: "#") ?? address.endIndex
+    let query = address[address.index(after: question)..<fragment]
+    let removed: Set<String> = ["fbclid", "gclid", "yclid", "_openstat", "mc_cid", "mc_eid", "igshid", "si", "ysclid", "spm"]
+    let parts = query.split(separator: "&", omittingEmptySubsequences: false)
+    let kept = parts.filter { part in
+        let raw = String(part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
+        let name = (raw.removingPercentEncoding ?? raw).lowercased()
+        return !name.hasPrefix("utm_") && !removed.contains(name)
+    }
+    guard kept.count != parts.count else { return nil }
+    let newQuery = kept.joined(separator: "&")
+    return String(address[..<question]) + (newQuery.isEmpty ? "" : "?" + newQuery) + address[fragment...] + suffix
+}
+
+func linksContainTracking(_ text: String) -> Bool {
+    let source = text as NSString
+    let standaloneLength = text.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count
+    var found = false
+    linkPattern.enumerateMatches(in: text, range: NSRange(location: 0, length: source.length)) { match, _, stop in
+        guard let match else { return }
+        if cleanedAddress(source.substring(with: match.range), standalone: match.range.length == standaloneLength) != nil {
+            found = true
+            stop.pointee = true
+        }
+    }
+    return found
+}
+
+public func cleanedLinks(_ text: String) -> String {
+    let source = text as NSString
+    let standaloneLength = text.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count
+    var result = ""
+    var end = 0
+    linkPattern.enumerateMatches(in: text, range: NSRange(location: 0, length: source.length)) { match, _, _ in
+        guard let match, let replacement = cleanedAddress(source.substring(with: match.range), standalone: match.range.length == standaloneLength) else { return }
+        result += source.substring(with: NSRange(location: end, length: match.range.location - end)) + replacement
+        end = NSMaxRange(match.range)
+    }
+    guard end > 0 else { return text }
+    return result + source.substring(from: end)
 }
 
 public func joinedTexts(_ texts: [String]) -> String { texts.joined(separator: "\n") }

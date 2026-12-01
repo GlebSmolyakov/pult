@@ -7,6 +7,18 @@ public extension Notification.Name {
     static let pultHotkeyRecordingChanged = Notification.Name("local.pult.hotkeyRecordingChanged")
 }
 
+public enum PultAppearance: String, CaseIterable, Sendable {
+    case system, light, dark
+
+    public var title: String {
+        switch self {
+        case .system: return "Системное"
+        case .light: return "Светлое"
+        case .dark: return "Тёмное"
+        }
+    }
+}
+
 public final class PultSettings: ObservableObject {
     public static let shared = PultSettings()
     public let objectWillChange = ObservableObjectPublisher()
@@ -23,6 +35,7 @@ public final class PultSettings: ObservableObject {
             "layoutAutoSwitch": true,
             "layoutExcludedBundleIDs": ["com.apple.Terminal", "com.googlecode.iterm2", "com.jetbrains.PhpStorm", "com.microsoft.VSCode", "com.jetbrains.intellij.ce"],
             "recordingPaused": false,
+            "appearance": "system",
             "screenshotDimLevel": 0.7
         ])
     }
@@ -31,6 +44,11 @@ public final class PultSettings: ObservableObject {
         objectWillChange.send()
         defaults.set(value, forKey: key)
         NotificationCenter.default.post(name: .pultSettingsDidChange, object: self, userInfo: ["key": key])
+    }
+
+    public var appearance: PultAppearance {
+        get { PultAppearance(rawValue: defaults.string(forKey: "appearance") ?? "system") ?? .system }
+        set { set(newValue.rawValue, key: "appearance") }
     }
 
     public var clipboardHotkey: KeyCombo {

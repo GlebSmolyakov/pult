@@ -34,9 +34,12 @@ import os
     init(settings: PultSettings = .shared) {
         self.settings = settings
         super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(showSettings), name: .pultOpenSettings, object: nil)
+
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        settings.appearance.apply()
         do {
             let cipher: HistoryCipher
             do { cipher = try HistoryKeychain.loadOrCreate() }
@@ -71,10 +74,13 @@ import os
             let key = notification.userInfo?["key"] as? String
             MainActor.assumeIsolated {
                 if key == "clipboardHotkey" { self?.registerHotkey() }
+                if key == "appearance" { self?.settings.appearance.apply() }
                 self?.updateMenu()
             }
         }
     }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
 
     private func startModules() {
         let screenshots = ScreenshotModule(settings: settings)
@@ -164,7 +170,10 @@ import os
         screenshotItem = add("Снимок области", action: #selector(showScreenshot), to: menu)
         pauseItem = add("Пауза записи", action: #selector(togglePause), to: menu)
         add("Очистить историю…", action: #selector(clearHistory), to: menu)
-        add("Настройки…", action: #selector(showSettings), to: menu)
+        let preferences = add("Настройки…", action: #selector(showSettings), to: menu)
+        preferences.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        preferences.keyEquivalent = ","
+        preferences.keyEquivalentModifierMask = [.command]
         loginItem = add("Запускать при входе", action: #selector(toggleLogin), to: menu)
         menu.addItem(.separator())
         add("Выход", action: #selector(quit), to: menu)

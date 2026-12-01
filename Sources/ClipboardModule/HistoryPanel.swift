@@ -1,4 +1,5 @@
 import AppKit
+import PultCore
 import Carbon.HIToolbox
 import ImageIO
 import UniformTypeIdentifiers
@@ -146,22 +147,111 @@ private final class PreviewRequests: @unchecked Sendable {
     }
 }
 
+@MainActor private final class HistoryTabs: NSSegmentedControl {
+    private let artwork = HistoryTabsArtwork()
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        artwork.control = self
+        artwork.autoresizingMask = [.width, .height]
+        artwork.wantsLayer = true
+        artwork.layer?.zPosition = 1
+        artwork.setAccessibilityElement(false)
+        addSubview(artwork)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var selectedSegment: Int { didSet { artwork.needsDisplay = true } }
+    override func setLabel(_ label: String, forSegment segment: Int) {
+        super.setLabel(label, forSegment: segment)
+        artwork.needsDisplay = true
+    }
+    override func layout() {
+        super.layout()
+        if subviews.last !== artwork { addSubview(artwork, positioned: .above, relativeTo: nil) }
+        artwork.frame = bounds
+        artwork.needsDisplay = true
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        artwork.needsDisplay = true
+    }
+}
+
+@MainActor private final class HistoryTabsArtwork: NSView {
+    weak var control: NSSegmentedControl?
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let control else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let font = control.font ?? NSFont.systemFont(ofSize: 11)
+        let widths = (0..<control.segmentCount).map { segment in
+            max(control.width(forSegment: segment), ((control.label(forSegment: segment) ?? "") as NSString).size(withAttributes: [.font: font]).width + 16)
+        }
+        let total = widths.reduce(0, +)
+        guard total > 0 else { return }
+        let track = bounds
+        HistoryRowPalette.tabColors(dark: dark, selected: false).background.setFill()
+        NSBezierPath(roundedRect: track, xRadius: 5, yRadius: 5).fill()
+        var x = track.minX
+        for segment in 0..<control.segmentCount {
+            let rect = NSRect(x: x, y: track.minY, width: track.width * widths[segment] / total, height: track.height)
+            let palette = HistoryRowPalette.tabColors(dark: dark, selected: control.isSelected(forSegment: segment))
+            if control.isSelected(forSegment: segment) {
+                palette.background.setFill()
+                NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 4, yRadius: 4).fill()
+            }
+            let text = NSAttributedString(string: control.label(forSegment: segment) ?? "", attributes: [.font: font, .foregroundColor: palette.text])
+            let size = text.size()
+            historyDrawText { text.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2)) }
+            x = rect.maxX
+        }
+    }
+}
+
+@MainActor private func historyIsCode(_ record: ClipRecord) -> Bool {
+    record.kind == .text && record.expires == nil && String(record.text.prefix(4000)).range(of: #"(?m)^[ \t]*(?:import[ \t]+[A-Za-z_][\w.]*[ \t]*$|(?:let|var)[ \t]+\w+[ \t]*(?:=|:)|func[ \t]+\w+[ \t]*\(|function[ \t]+\w*[ \t]*\(|#!/)"#, options: .regularExpression) != nil
+}
+
 @MainActor private final class HistoryRow: NSTableRowView {
     weak var table: NSTableView?
     var index = 0
-    override var isSelected: Bool { didSet { needsDisplay = true } }
+    var active = true { didSet { updateStyle() } }
+    var hovered = false { didSet { updateStyle() } }
+    private var tracking: NSTrackingArea?
+    override var isSelected: Bool { didSet { updateStyle() } }
     override var allowsVibrancy: Bool { false }
-    override var interiorBackgroundStyle: NSView.BackgroundStyle { isSelected ? .emphasized : .normal }
+    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+    var palette: HistoryRowPalette {
+        HistoryRowPalette.colors(dark: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua, selected: isSelected, active: active, hovered: hovered)
+    }
+    func updateStyle() {
+        needsDisplay = true
+        for cell in subviews.compactMap({ $0 as? HistoryCell }) {
+            cell.palette = isSelected ? palette : nil
+            cell.hoverSecondary = hovered && !isSelected ? palette.secondary : nil
+            cell.showsActions = isSelected || hovered
+        }
+    }
+    override func didAddSubview(_ subview: NSView) { super.didAddSubview(subview); updateStyle() }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateStyle() }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
     override func draw(_ dirtyRect: NSRect) {
         drawBackground(in: dirtyRect)
-        if isSelected {
-            let above = table?.selectedRowIndexes.contains(index - 1) == true
-            let below = table?.selectedRowIndexes.contains(index + 1) == true
+        if isSelected || hovered {
+            let above = isSelected && table?.selectedRowIndexes.contains(index - 1) == true
+            let below = isSelected && table?.selectedRowIndexes.contains(index + 1) == true
             var rect = bounds
             rect.origin.x += 8
             rect.size.width -= 28
             if !above && !below { rect = rect.insetBy(dx: 0, dy: 1) }
-            NSColor.selectedContentBackgroundColor.setFill()
+            palette.background.setFill()
             NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).fill()
             if above { NSRect(x: rect.minX, y: isFlipped ? rect.minY : rect.maxY - 7, width: rect.width, height: 7).fill() }
             if below { NSRect(x: rect.minX, y: isFlipped ? rect.maxY - 7 : rect.minY, width: rect.width, height: 7).fill() }
@@ -214,6 +304,29 @@ private final class PreviewRequests: @unchecked Sendable {
     }
 }
 
+@MainActor private final class RestorePinButton: HistoryButton {
+    var foreground: NSColor = .labelColor { didSet { needsDisplay = true } }
+    private var hovered = false { didSet { needsDisplay = true } }
+    private var tracking: NSTrackingArea?
+    override var intrinsicContentSize: NSSize { NSSize(width: (title as NSString).size(withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 11)]).width + 16, height: 24) }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func draw(_ dirtyRect: NSRect) {
+        foreground.withAlphaComponent(hovered || isHighlighted ? 0.22 : 0.1).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 12, yRadius: 12).fill()
+        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? NSFont.systemFont(ofSize: 11), .foregroundColor: foreground]
+        let size = (title as NSString).size(withAttributes: attributes)
+        historyDrawText { (title as NSString).draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2), withAttributes: attributes) }
+    }
+}
+
 @MainActor private final class AccentButton: HistoryButton {
     override func draw(_ dirtyRect: NSRect) {
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -255,12 +368,20 @@ private final class PreviewRequests: @unchecked Sendable {
         var selectable: Bool { if case .heading = self { return false }; return true }
     }
     private let model: HistoryModel
+    private let settings: PultSettings
+    private let settingsButton = HistoryButton()
+    private let appearanceButton = HistoryButton()
+    private var screenshotDepth = 0
+    var activeForRendering = true { didSet { updateRowActivity() } }
+    var hoveredRowForRendering: Int? { didSet { updateRowActivity() } }
+    var screenshotInProgress: Bool { screenshotDepth > 0 }
     private let paste: ([HistorySelection], Bool) -> Void
+    private let copySelection: ([HistorySelection]) -> Void
     private let pasteSnippet: (Snippet) -> Void
     private let action: (ClipboardAction, ClipRecord) -> Void
     private let applications = SourceApplications()
     private let search = NSSearchField()
-    private let tabs = NSSegmentedControl(labels: ["Недавние", "Закреплённые"], trackingMode: .selectOne, target: nil, action: nil)
+    private let tabs = HistoryTabs()
     private let otherTabResult = HistoryButton(title: "", target: nil, action: nil)
     private let table = HistoryTable()
     private let empty = HistoryLabel(labelWithString: "История пуста")
@@ -301,9 +422,11 @@ private final class PreviewRequests: @unchecked Sendable {
 
     private let createSnippet: (SnippetDraft) -> Void
 
-    init(model: HistoryModel, paste: @escaping ([HistorySelection], Bool) -> Void, snippet: @escaping (Snippet) -> Void, action: @escaping (ClipboardAction, ClipRecord) -> Void, createSnippet: @escaping (SnippetDraft) -> Void = { _ in }) {
+    init(model: HistoryModel, settings: PultSettings = .shared, paste: @escaping ([HistorySelection], Bool) -> Void, snippet: @escaping (Snippet) -> Void, action: @escaping (ClipboardAction, ClipRecord) -> Void, createSnippet: @escaping (SnippetDraft) -> Void = { _ in }, copy: @escaping ([HistorySelection]) -> Void = { _ in }) {
         self.model = model
+        self.settings = settings
         self.createSnippet = createSnippet
+        self.copySelection = copy
         self.paste = paste
         pasteSnippet = snippet
         self.action = action
@@ -320,6 +443,22 @@ private final class PreviewRequests: @unchecked Sendable {
         contentWidth = content.widthAnchor.constraint(equalToConstant: 880)
         contentHeight = content.heightAnchor.constraint(equalToConstant: 520)
         NSLayoutConstraint.activate([contentWidth, contentHeight])
+        for (button, symbol, hint, selector) in [
+            (settingsButton, "gearshape", "Настройки (⌘,)", #selector(openSettings)),
+            (appearanceButton, "circle.lefthalf.filled", "Оформление", #selector(showAppearanceMenu(_:)))
+        ] {
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: hint)
+            button.toolTip = hint
+            button.setAccessibilityLabel(hint)
+            button.isBordered = false
+            button.imagePosition = .imageOnly
+            button.target = self
+            button.action = selector
+            button.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(button)
+        }
+        settingsButton.identifier = NSUserInterfaceItemIdentifier("openSettings")
+        appearanceButton.identifier = NSUserInterfaceItemIdentifier("historyAppearance")
         search.cell = HistorySearchFieldCell(textCell: "")
         search.isEditable = true
         search.isSelectable = true
@@ -337,6 +476,10 @@ private final class PreviewRequests: @unchecked Sendable {
         search.drawsBackground = false
         search.focusRingType = .none
         search.placeholderAttributedString = NSAttributedString(string: "Поиск", attributes: [.font: NSFont.systemFont(ofSize: 16), .foregroundColor: historySecondaryTextColor])
+        tabs.segmentCount = 2
+        tabs.setLabel("Недавние", forSegment: 0)
+        tabs.setLabel("Закреплённые", forSegment: 1)
+        tabs.trackingMode = .selectOne
         tabs.controlSize = .small
         tabs.segmentStyle = .automatic
         tabs.font = .systemFont(ofSize: 11)
@@ -438,8 +581,10 @@ private final class PreviewRequests: @unchecked Sendable {
         for view in [search, scroll, empty, preview, metadata] { compressible(view) }
         listBottom = scroll.bottomAnchor.constraint(equalTo: actionDivider.topAnchor, constant: -4)
         NSLayoutConstraint.activate([
+            settingsButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16), settingsButton.centerYAnchor.constraint(equalTo: search.centerYAnchor), settingsButton.widthAnchor.constraint(equalToConstant: 28), settingsButton.heightAnchor.constraint(equalToConstant: 28),
+            appearanceButton.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -4), appearanceButton.centerYAnchor.constraint(equalTo: search.centerYAnchor), appearanceButton.widthAnchor.constraint(equalToConstant: 28), appearanceButton.heightAnchor.constraint(equalToConstant: 28),
             magnifier.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 21), magnifier.centerYAnchor.constraint(equalTo: search.centerYAnchor), magnifier.widthAnchor.constraint(equalToConstant: 14), magnifier.heightAnchor.constraint(equalToConstant: 14),
-            search.topAnchor.constraint(equalTo: content.topAnchor, constant: 10), search.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 52), search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20), search.heightAnchor.constraint(equalToConstant: 28),
+            search.topAnchor.constraint(equalTo: content.topAnchor, constant: 10), search.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 52), search.trailingAnchor.constraint(equalTo: appearanceButton.leadingAnchor, constant: -8), search.heightAnchor.constraint(equalToConstant: 28),
             tabs.leadingAnchor.constraint(equalTo: search.leadingAnchor), tabs.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8), tabs.heightAnchor.constraint(equalToConstant: 24), tabs.trailingAnchor.constraint(lessThanOrEqualTo: search.trailingAnchor),
             searchDivider.topAnchor.constraint(equalTo: tabs.bottomAnchor, constant: 8), searchDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor), searchDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor), searchDivider.heightAnchor.constraint(equalToConstant: 0.5),
             actionDivider.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -44), actionDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor), actionDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor), actionDivider.heightAnchor.constraint(equalToConstant: 0.5),
@@ -457,6 +602,8 @@ private final class PreviewRequests: @unchecked Sendable {
         model.onChange = { [weak self] in self?.refresh() }
         NotificationCenter.default.addObserver(self, selector: #selector(screenGeometryChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(screenGeometryChanged), name: NSWindow.didChangeScreenNotification, object: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(screenshotWillBegin), name: .pultScreenshotWillBegin, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(screenshotDidEnd), name: .pultScreenshotDidEnd, object: nil)
         refresh()
         defaultButtonCell = insertButton.cell as? NSButtonCell
     }
@@ -467,6 +614,41 @@ private final class PreviewRequests: @unchecked Sendable {
         guard isVisible || rendersOffscreen, !fitting else { return }
         if let frame = (rendersOffscreen ? visibleFrameForRendering : screen?.visibleFrame) ?? NSScreen.main?.visibleFrame {
             fit(visibleFrame: frame)
+        }
+    }
+
+    @objc private func openSettings() { NotificationCenter.default.post(name: .pultOpenSettings, object: nil) }
+
+    func appearanceMenu() -> NSMenu {
+        let menu = NSMenu()
+        for (index, value) in PultAppearance.allCases.enumerated() {
+            let item = NSMenuItem(title: value.title, action: #selector(chooseAppearance(_:)), keyEquivalent: "")
+            item.tag = index
+            item.target = self
+            item.state = settings.appearance == value ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func showAppearanceMenu(_ sender: NSButton) {
+        appearanceMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
+    }
+    @objc private func chooseAppearance(_ sender: NSMenuItem) {
+        guard PultAppearance.allCases.indices.contains(sender.tag) else { return }
+        settings.appearance = PultAppearance.allCases[sender.tag]
+    }
+    @objc private func screenshotWillBegin() { screenshotDepth += 1 }
+    @objc private func screenshotDidEnd() {
+        screenshotDepth = max(0, screenshotDepth - 1)
+        if !screenshotInProgress && !isKeyWindow { orderOut(nil) }
+    }
+    private func updateRowActivity() {
+        table.enumerateAvailableRowViews { [self] view, index in
+            guard let row = view as? HistoryRow else { return }
+            row.active = rendersOffscreen ? activeForRendering : isKeyWindow
+            if rendersOffscreen { row.hovered = hoveredRowForRendering == index }
+            row.updateStyle()
         }
     }
 
@@ -517,6 +699,8 @@ private final class PreviewRequests: @unchecked Sendable {
     }
 
     func resetForOpening() {
+        screenshotDepth = 0
+        model.beginPresentation()
         model.tab = .recent
         setSearchQuery("")
     }
@@ -550,15 +734,18 @@ private final class PreviewRequests: @unchecked Sendable {
     }
 
     func handle(_ event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let code = Int(event.keyCode)
+        let combo = KeyCombo(event: event)
+        if combo == settings.screenshotHotkey || combo == settings.clipboardHotkey || combo == settings.layoutCaseHotkey || model.snippets.contains(where: { $0.hotkey == combo }) { return false }
         if code == kVK_Escape { orderOut(nil); return true }
         if code == kVK_Tab, flags.intersection([.command, .control, .option]).isEmpty,
            firstResponder === table || firstResponder === search || (search.currentEditor() != nil && firstResponder === search.currentEditor()) {
             switchToOtherTab()
             return true
         }
-        if flags.contains(.command) {
+        if flags == [.command], code == kVK_ANSI_Comma { openSettings(); return true }
+        if flags == [.command] {
             let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
             if let number = Int(key), (1...9).contains(number) {
                 let selectable = rows.indices.filter { rows[$0].selectable }
@@ -566,11 +753,10 @@ private final class PreviewRequests: @unchecked Sendable {
                 return true
             }
             if isPinShortcut(keyCode: event.keyCode, charactersIgnoringModifiers: event.charactersIgnoringModifiers, command: true) {
-                if let record = selectedRecord { model.mutate { try $0.setPinned(id: record.id, !record.pinned) } }; return true
+                if let record = selectedRecord { model.togglePin(record) }; return true
             }
             if code == kVK_Delete {
-                let selected = selectedRecords
-                model.mutate { store in for record in selected { try store.delete(id: record.id) } }; return true
+                deleteValues(selectedValues); return true
             }
             for (physical, character, action) in [(kVK_ANSI_L, "l", ClipboardAction.layout), (kVK_ANSI_U, "u", .cleanLink), (kVK_ANSI_T, "t", .recognizeText)] {
                 if code == physical || key == character {
@@ -585,13 +771,24 @@ private final class PreviewRequests: @unchecked Sendable {
     }
 
     override func orderOut(_ sender: Any?) {
+        screenshotDepth = 0
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         secretTimer?.invalidate()
         secretTimer = nil
         _ = previewRequests.next()
         super.orderOut(sender)
+        model.endPresentation()
     }
-    func windowDidResignKey(_ notification: Notification) { orderOut(nil) }
+    override func close() { orderOut(nil); super.close() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        screenshotDepth = 0
+        updateRowActivity()
+    }
+    func windowDidResignKey(_ notification: Notification) {
+        updateRowActivity()
+        if screenshotInProgress { screenshotDepth = 0 }
+        else { orderOut(nil) }
+    }
     func controlTextDidChange(_ notification: Notification) { model.query = search.stringValue }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
@@ -700,6 +897,8 @@ private final class PreviewRequests: @unchecked Sendable {
         let view = HistoryRow()
         view.table = tableView
         view.index = row
+        view.active = rendersOffscreen ? activeForRendering : isKeyWindow
+        view.hovered = rendersOffscreen && hoveredRowForRendering == row
         return view
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -726,6 +925,7 @@ private final class PreviewRequests: @unchecked Sendable {
             let titleMatches = model.query.split(whereSeparator: { $0.isWhitespace }).contains { snippet.title.range(of: String($0), options: [.caseInsensitive, .diacriticInsensitive]) != nil }
             let title = titleMatches || model.query.isEmpty ? snippet.title : String(snippetDisplayText(snippet.text).prefix(4000))
             cell.setTitle(historySearchTitle(title, query: model.query), query: model.query)
+            cell.onDelete = { [weak self] in self?.deleteValues([.snippet(snippet)]) }
             cell.singleLine = true
             let ordinal = rows[...row].filter { $0.selectable }.count
             cell.number.stringValue = ordinal <= 9 ? "⌘\(ordinal)" : ""
@@ -736,7 +936,7 @@ private final class PreviewRequests: @unchecked Sendable {
             let symbols: [ClipKind: String] = [.url: "link", .files: "doc.on.doc", .image: "photo"]
             let appIcon = applications.application(record.source)?.icon
             cell.icon.image = record.kind == .image ? model.thumbnail(for: record) ?? appIcon : appIcon ?? NSImage(systemSymbolName: symbols[record.kind] ?? "doc", accessibilityDescription: nil)
-            let code = record.kind == .text && record.expires == nil && String(record.text.prefix(4000)).range(of: #"(?m)^[ \t]*(?:import[ \t]+[A-Za-z_][\w.]*[ \t]*$|(?:let|var)[ \t]+\w+[ \t]*(?:=|:)|func[ \t]+\w+[ \t]*\(|function[ \t]+\w*[ \t]*\(|#!/)"#, options: .regularExpression) != nil
+            let code = historyIsCode(record)
             let typeSymbol = record.expires != nil ? "key.horizontal" : code ? "chevron.left.forwardslash.chevron.right" : symbols[record.kind]
             cell.source.image = appIcon ?? NSImage(systemSymbolName: "app.dashed", accessibilityDescription: nil)
             cell.sourceBadge.isHidden = record.kind != .image
@@ -748,13 +948,17 @@ private final class PreviewRequests: @unchecked Sendable {
                 title = host + url.percentEncodedPath
             }
             cell.setTitle(historySearchTitle(String(title.prefix(4000)), query: model.query), query: model.query)
-            cell.detail.stringValue = historyTimeText(Date(timeIntervalSince1970: record.used))
+            cell.detail.stringValue = model.isPendingUnpin(record) ? "Откреплено" : historyTimeText(Date(timeIntervalSince1970: record.used))
             cell.type.image = typeSymbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
             cell.type.isHidden = cell.type.image == nil
             let ordinal = rows[...row].filter { $0.selectable }.count
             cell.number.stringValue = ordinal <= 9 ? "⌘\(ordinal)" : ""
-            cell.pin.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil)
-            cell.pin.isHidden = !record.pinned
+            cell.pin.image = NSImage(systemSymbolName: model.isPinned(record) ? "pin.fill" : "pin", accessibilityDescription: model.isPinned(record) ? "Открепить" : "Закрепить")
+            cell.pin.toolTip = model.isPinned(record) ? "Открепить" : "Закрепить"
+            cell.onPin = { [weak self] in self?.model.togglePin(record) }
+            cell.onDelete = { [weak self] in self?.deleteValues([.clip(record)]) }
+            cell.pendingUnpin = model.isPendingUnpin(record)
+            cell.pin.isHidden = record.expires != nil || cell.pendingUnpin
             return cell
         }
     }
@@ -762,22 +966,32 @@ private final class PreviewRequests: @unchecked Sendable {
     private func actionAllowed(_ action: ClipboardAction, record: ClipRecord) -> Bool {
         switch action {
         case .recognizeText: return record.kind == .image
-        case .layout, .cleanLink: return record.kind == .text || record.kind == .url
+        case .layout: return record.kind == .text || record.kind == .url
+        case .cleanLink: return (record.kind == .text || record.kind == .url) && record.hasTrackingLinks
         }
     }
     private func menu(row: Int) -> NSMenu? {
         guard rows.indices.contains(row), rows[row].selectable else { return nil }
         let menu = NSMenu()
         menu.autoenablesItems = false
-        for (title, key, tag) in [("Исправить раскладку", "l", 0), ("Почистить ссылку", "u", 1), ("Текст с картинки", "t", 2), ("Склеить", "\r", 3)] {
+        func add(_ title: String, key: String = "", modifiers: NSEvent.ModifierFlags = [], tag: Int, enabled: Bool = true) {
             let item = NSMenuItem(title: title, action: #selector(contextAction(_:)), keyEquivalent: key)
-            item.keyEquivalentModifierMask = tag == 3 ? [] : [.command]
+            item.keyEquivalentModifierMask = modifiers
             item.tag = tag
             item.target = self
-            if tag == 3 { item.isEnabled = table.selectedRowIndexes.count > 1 && canJoinSelection }
-            else if let record = selectedRecord { item.isEnabled = table.selectedRowIndexes.count == 1 && actionAllowed([.layout, .cleanLink, .recognizeText][tag], record: record) }
-            else { item.isEnabled = false }
+            item.isEnabled = enabled
             menu.addItem(item)
+        }
+        add("Вставить", key: "\r", tag: 3, enabled: selectedValues.count == 1 || canJoinSelection)
+        add("Вставить без форматирования", key: "\r", modifiers: [.shift], tag: 6, enabled: !selectedRecords.contains { $0.kind == .image } && (selectedValues.count == 1 || canJoinSelection))
+        add("Копировать", tag: 7, enabled: selectedValues.count == 1 || canJoinSelection)
+        if table.selectedRowIndexes.count == 1, let record = selectedRecord, record.expires == nil {
+            add(model.isPinned(record) ? "Открепить" : "Закрепить", key: "p", modifiers: [.command], tag: 5)
+        }
+        if table.selectedRowIndexes.count == 1, let record = selectedRecord {
+            for (title, key, tag, action) in [("Исправить раскладку", "l", 0, ClipboardAction.layout), ("Убрать метки отслеживания", "u", 1, .cleanLink), ("Текст с картинки", "t", 2, .recognizeText)] where actionAllowed(action, record: record) {
+                add(title, key: key, modifiers: [.command], tag: tag)
+            }
         }
         if table.selectedRowIndexes.count == 1, let record = selectedRecord, SnippetDraft(record: record) != nil {
             let item = NSMenuItem(title: "Сохранить как шаблон…", action: #selector(contextAction(_:)), keyEquivalent: "")
@@ -785,21 +999,22 @@ private final class PreviewRequests: @unchecked Sendable {
             item.target = self
             menu.addItem(item)
         }
-        if table.selectedRowIndexes.count == 1, let record = selectedRecord, record.expires == nil {
-            let item = NSMenuItem(title: record.pinned ? "Открепить" : "Закрепить", action: #selector(contextAction(_:)), keyEquivalent: "p")
-            item.keyEquivalentModifierMask = [.command]
-            item.tag = 5
-            item.target = self
-            menu.addItem(item)
-        }
+        menu.addItem(.separator())
+        add("Удалить", key: "\u{8}", tag: 8)
         return menu
     }
     @objc private func contextAction(_ sender: NSMenuItem) {
         if sender.tag == 5 {
-            if let record = selectedRecord { model.mutate { try $0.setPinned(id: record.id, !record.pinned) } }
+            if let record = selectedRecord { model.togglePin(record) }
             return
         }
         if sender.tag == 3 { insert(); return }
+        if sender.tag == 6 { insert(textOnly: true); return }
+        if sender.tag == 7 { copySelection(selectedValues); return }
+        if sender.tag == 8 {
+            deleteValues(selectedValues)
+            return
+        }
         if sender.tag == 4 {
             guard table.selectedRowIndexes.count == 1, let record = selectedRecord, let draft = SnippetDraft(record: record) else { return }
             orderOut(nil)
@@ -810,6 +1025,16 @@ private final class PreviewRequests: @unchecked Sendable {
         if actions.indices.contains(sender.tag), table.selectedRowIndexes.count == 1, let record = selectedRecord, actionAllowed(actions[sender.tag], record: record) { action(actions[sender.tag], record) }
     }
 
+    private func deleteValues(_ values: [HistorySelection]) {
+        let records = values.compactMap { if case .clip(let record) = $0 { return record }; return nil }
+        let snippets = values.compactMap { if case .snippet(let snippet) = $0 { return snippet }; return nil }
+        model.mutate { store in
+            for record in records { try store.delete(id: record.id) }
+            for snippet in snippets { try store.deleteSnippet(id: snippet.id) }
+        }
+        if !snippets.isEmpty { model.reloadSnippets() }
+    }
+
     private func fillPreview(_ view: NSView) {
         preview.subviews.forEach { $0.removeFromSuperview() }
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -817,7 +1042,7 @@ private final class PreviewRequests: @unchecked Sendable {
         preview.addSubview(view)
         NSLayoutConstraint.activate([view.leadingAnchor.constraint(equalTo: preview.leadingAnchor), view.trailingAnchor.constraint(equalTo: preview.trailingAnchor), view.topAnchor.constraint(equalTo: preview.topAnchor), view.bottomAnchor.constraint(equalTo: preview.bottomAnchor)])
     }
-    private func textPreview(_ text: String, title: String? = nil, records: [String] = []) {
+    private func textPreview(_ text: String, title: String? = nil, records: [String] = [], code: Bool = false) {
         let scroll = PreviewTextScroll()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
@@ -826,7 +1051,7 @@ private final class PreviewRequests: @unchecked Sendable {
         view.isEditable = false
         view.isSelectable = true
         view.drawsBackground = false
-        view.font = .systemFont(ofSize: 13)
+        view.font = code ? .monospacedSystemFont(ofSize: 13, weight: .regular) : .systemFont(ofSize: 13)
         view.textColor = .labelColor
         view.textContainerInset = NSSize(width: 0, height: 0)
         view.textContainer?.lineFragmentPadding = 0
@@ -837,7 +1062,7 @@ private final class PreviewRequests: @unchecked Sendable {
         view.autoresizingMask = [.width]
         view.textContainer?.containerSize = NSSize(width: max(1, preview.bounds.width - 8), height: CGFloat.greatestFiniteMagnitude)
         view.textContainer?.widthTracksTextView = true
-        let attributed = NSMutableAttributedString(attributedString: historyHighlightedText(text, query: model.query))
+        let attributed = NSMutableAttributedString(attributedString: historyHighlightedText(text, query: model.query, code: code))
         var offset = 0
         for record in records.dropLast() {
             offset += (record as NSString).length
@@ -889,6 +1114,7 @@ private final class PreviewRequests: @unchecked Sendable {
         guard isVisible || rendersOffscreen else { return }
         table.enumerateAvailableRowViews { view, index in
             view.needsDisplay = true
+            (view as? HistoryRow)?.updateStyle()
             (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? HistoryCell)?.check.isHidden = table.selectedRowIndexes.count <= 1 || !table.selectedRowIndexes.contains(index)
         }
         previewHeading.isHidden = true
@@ -929,7 +1155,7 @@ private final class PreviewRequests: @unchecked Sendable {
                 fillSecretPreview(text)
                 return
             }
-            textPreview(record.text)
+            textPreview(record.text, code: historyIsCode(record))
             guard record.kind == .image || record.kind == .files else { return }
             let store = model.store
             let requests = previewRequests
@@ -995,19 +1221,48 @@ private final class PreviewRequests: @unchecked Sendable {
     let label = HistoryLabel(labelWithString: "")
     let detail = HistoryLabel(labelWithString: "")
     let number = HistoryLabel(labelWithString: "")
-    let pin = NSImageView()
+    let pin = HistoryButton()
+    let trash = HistoryButton()
+    let restore = RestorePinButton(title: "Вернуть", target: nil, action: nil)
+    var onPin: (() -> Void)?
+    var onDelete: (() -> Void)? { didSet { updateActionVisibility() } }
+    var showsActions = false { didSet { updateActionVisibility() } }
+    private func updateActionVisibility() { trash.isHidden = !showsActions || onDelete == nil }
+    var pendingUnpin = false {
+        didSet {
+            restore.isHidden = !pendingUnpin
+            checkBeforeTrash.isActive = !pendingUnpin
+            checkBeforeRestore.isActive = pendingUnpin
+            titleTrailing.constant = pendingUnpin ? -104 : -32
+            pin.isHidden = pendingUnpin
+            updateColors()
+        }
+    }
+    var palette: HistoryRowPalette? { didSet { updateColors() } }
+    var hoverSecondary: NSColor? { didSet { updateColors() } }
+    private var titleTrailing: NSLayoutConstraint!
+    private var trashBeforePin: NSLayoutConstraint!
+    private var checkBeforeTrash: NSLayoutConstraint!
+    private var checkBeforeRestore: NSLayoutConstraint!
     let check = NSImageView()
     var singleLine = false {
         didSet {
             labelTop.isActive = !singleLine
             labelCenter.isActive = singleLine
             detailRow.isHidden = singleLine
+            trashDetailCenter.isActive = !singleLine
+            trashLineCenter.isActive = singleLine
+            checkCenter.isActive = !singleLine
+            checkLineCenter.isActive = singleLine
         }
     }
     private let detailRow = NSStackView()
     private var labelTop: NSLayoutConstraint!
     private var labelCenter: NSLayoutConstraint!
     private var checkCenter: NSLayoutConstraint!
+    private var checkLineCenter: NSLayoutConstraint!
+    private var trashDetailCenter: NSLayoutConstraint!
+    private var trashLineCenter: NSLayoutConstraint!
     private var title = NSAttributedString(string: "")
     func setTitle(_ text: String, query: String) {
         let value = NSMutableAttributedString(attributedString: historyHighlightedText(text, query: query))
@@ -1017,24 +1272,55 @@ private final class PreviewRequests: @unchecked Sendable {
         title = value
         updateColors()
     }
+    @objc private func togglePin() { onPin?() }
+    @objc private func deleteRecord() { onDelete?() }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        for button in [pin, trash] where !button.isHidden {
+            if button.frame.insetBy(dx: -6, dy: -6).contains(local) { return button }
+        }
+        return super.hitTest(point)
+    }
     override var backgroundStyle: NSView.BackgroundStyle { didSet { updateColors() } }
     private func updateColors() {
-        let selected = backgroundStyle == .emphasized
         let attributed = NSMutableAttributedString(attributedString: title)
-        attributed.addAttribute(.foregroundColor, value: selected ? NSColor.alternateSelectedControlTextColor : NSColor.labelColor, range: NSRange(location: 0, length: attributed.length))
+        attributed.addAttribute(.foregroundColor, value: palette?.text ?? (pendingUnpin ? hoverSecondary ?? historyListServiceColor : NSColor.labelColor), range: NSRange(location: 0, length: attributed.length))
         for field in [label, detail, number] { field.cell?.backgroundStyle = .normal }
+        restore.foreground = palette?.text ?? .labelColor
         label.attributedStringValue = attributed
         label.needsDisplay = true
-        detail.textColor = selected ? .alternateSelectedControlTextColor : historyListServiceColor
-        number.textColor = selected ? .alternateSelectedControlTextColor : historyListServiceColor
-        type.contentTintColor = selected ? .alternateSelectedControlTextColor : historyListServiceColor
-        source.contentTintColor = selected ? .alternateSelectedControlTextColor : historyListServiceColor
-        pin.contentTintColor = selected ? .alternateSelectedControlTextColor : historyListServiceColor
-        check.contentTintColor = selected ? .alternateSelectedControlTextColor : historyListServiceColor
+        detail.textColor = palette?.secondary ?? hoverSecondary ?? historyListServiceColor
+        number.textColor = palette?.secondary ?? hoverSecondary ?? historyListServiceColor
+        type.contentTintColor = palette?.secondary ?? hoverSecondary ?? historyListServiceColor
+        source.contentTintColor = palette?.secondary ?? hoverSecondary ?? historyListServiceColor
+        pin.contentTintColor = palette?.secondary ?? hoverSecondary ?? historyListServiceColor
+        trash.contentTintColor = pin.contentTintColor
+        check.contentTintColor = palette?.secondary ?? hoverSecondary ?? historyListServiceColor
     }
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        for view in [icon, source, type, label, detail, number, pin, check] { compressible(view) }
+        pin.isBordered = false
+        pin.imagePosition = .imageOnly
+        pin.target = self
+        pin.action = #selector(togglePin)
+        trash.isBordered = false
+        trash.imagePosition = .imageOnly
+        trash.image = NSImage(systemSymbolName: "trash", accessibilityDescription: "Удалить")
+        trash.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
+        trash.identifier = NSUserInterfaceItemIdentifier("historyDelete")
+        trash.toolTip = "Удалить (⌫)"
+        trash.target = self
+        trash.action = #selector(deleteRecord)
+        trash.isHidden = true
+        restore.toolTip = "Вернуть закрепление — до закрытия окна"
+        restore.isBordered = false
+        restore.bezelStyle = .roundRect
+        restore.font = .systemFont(ofSize: 11, weight: .medium)
+        restore.identifier = NSUserInterfaceItemIdentifier("restorePin")
+        restore.isHidden = true
+        restore.target = self
+        restore.action = #selector(togglePin)
+        for view in [icon, source, type, label, detail, number, pin, trash, check] { compressible(view) }
         label.identifier = NSUserInterfaceItemIdentifier("historyTitle")
         label.font = .systemFont(ofSize: 13)
         label.maximumNumberOfLines = 1
@@ -1071,9 +1357,16 @@ private final class PreviewRequests: @unchecked Sendable {
         labelTop = label.topAnchor.constraint(equalTo: topAnchor, constant: 5)
         labelCenter = label.centerYAnchor.constraint(equalTo: centerYAnchor)
         checkCenter = check.centerYAnchor.constraint(equalTo: detail.centerYAnchor)
+        checkLineCenter = check.centerYAnchor.constraint(equalTo: centerYAnchor)
+        trashDetailCenter = trash.centerYAnchor.constraint(equalTo: detail.centerYAnchor)
+        trashLineCenter = trash.centerYAnchor.constraint(equalTo: centerYAnchor)
         pin.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
-        for view in [icon, source, sourceBadge, type, label, detail, number, pin, check, detailRow] { view.translatesAutoresizingMaskIntoConstraints = false }
-        for view in [icon, sourceBadge, label, number, pin, check, detailRow] { addSubview(view) }
+        trashBeforePin = trash.trailingAnchor.constraint(equalTo: pin.leadingAnchor, constant: -12)
+        checkBeforeTrash = check.trailingAnchor.constraint(equalTo: trash.leadingAnchor, constant: -6)
+        checkBeforeRestore = check.trailingAnchor.constraint(equalTo: restore.leadingAnchor, constant: -6)
+        titleTrailing = label.trailingAnchor.constraint(equalTo: number.leadingAnchor, constant: -32)
+        for view in [icon, source, sourceBadge, type, label, detail, number, pin, trash, check, detailRow, restore] { view.translatesAutoresizingMaskIntoConstraints = false }
+        for view in [icon, sourceBadge, label, number, pin, trash, check, detailRow, restore] { addSubview(view) }
         sourceBadge.addSubview(source)
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16), icon.centerYAnchor.constraint(equalTo: centerYAnchor), icon.widthAnchor.constraint(equalToConstant: 24), icon.heightAnchor.constraint(equalToConstant: 24),
@@ -1081,10 +1374,12 @@ private final class PreviewRequests: @unchecked Sendable {
             sourceBadge.trailingAnchor.constraint(equalTo: icon.trailingAnchor), sourceBadge.bottomAnchor.constraint(equalTo: icon.bottomAnchor),
             source.leadingAnchor.constraint(equalTo: sourceBadge.leadingAnchor, constant: 1), source.trailingAnchor.constraint(equalTo: sourceBadge.trailingAnchor, constant: -1), source.topAnchor.constraint(equalTo: sourceBadge.topAnchor, constant: 1), source.bottomAnchor.constraint(equalTo: sourceBadge.bottomAnchor, constant: -1),
             type.widthAnchor.constraint(equalToConstant: 12), type.heightAnchor.constraint(equalToConstant: 12),
-            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12), labelTop, label.trailingAnchor.constraint(equalTo: number.leadingAnchor, constant: -12),
+            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12), labelTop, titleTrailing,
             number.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28), number.firstBaselineAnchor.constraint(equalTo: label.firstBaselineAnchor), number.widthAnchor.constraint(equalToConstant: 32), number.heightAnchor.constraint(equalToConstant: 18),
-            detailRow.leadingAnchor.constraint(equalTo: label.leadingAnchor), detailRow.trailingAnchor.constraint(lessThanOrEqualTo: number.leadingAnchor, constant: -12), detailRow.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 1), detailRow.heightAnchor.constraint(equalToConstant: 13),
-            check.trailingAnchor.constraint(equalTo: pin.leadingAnchor, constant: -6), checkCenter, check.widthAnchor.constraint(equalToConstant: 12), check.heightAnchor.constraint(equalToConstant: 12),
+            detailRow.leadingAnchor.constraint(equalTo: label.leadingAnchor), detailRow.trailingAnchor.constraint(lessThanOrEqualTo: check.leadingAnchor, constant: -6), detailRow.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 1), detailRow.heightAnchor.constraint(equalToConstant: 13),
+            checkBeforeTrash, checkCenter, check.widthAnchor.constraint(equalToConstant: 12), check.heightAnchor.constraint(equalToConstant: 12),
+            restore.trailingAnchor.constraint(equalTo: trash.leadingAnchor, constant: -8), restore.centerYAnchor.constraint(equalTo: centerYAnchor), restore.heightAnchor.constraint(equalToConstant: 24),
+            trashBeforePin, trashDetailCenter, trash.widthAnchor.constraint(equalToConstant: 12), trash.heightAnchor.constraint(equalToConstant: 12),
             pin.centerXAnchor.constraint(equalTo: number.centerXAnchor), pin.centerYAnchor.constraint(equalTo: detail.centerYAnchor), pin.widthAnchor.constraint(equalToConstant: 12), pin.heightAnchor.constraint(equalToConstant: 12)
         ])
         updateColors()
@@ -1118,8 +1413,10 @@ private final class PreviewRequests: @unchecked Sendable {
     }
 }
 
-@MainActor private func historyHighlightedText(_ text: String, query: String) -> NSAttributedString {
-    let result = NSMutableAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor])
+@MainActor private func historyHighlightedText(_ text: String, query: String, code: Bool = false) -> NSAttributedString {
+    let font = code ? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular) : NSFont.systemFont(ofSize: 13)
+    let emphasis = code ? NSFont.monospacedSystemFont(ofSize: 13, weight: .semibold) : NSFont.systemFont(ofSize: 13, weight: .semibold)
+    let result = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
     let value = text as NSString
     let searchableLength = (String(text.prefix(4000)) as NSString).length
     for word in query.split(whereSeparator: { $0.isWhitespace }) {
@@ -1127,7 +1424,7 @@ private final class PreviewRequests: @unchecked Sendable {
         while remaining.length > 0 {
             let match = value.range(of: String(word), options: [.caseInsensitive, .diacriticInsensitive], range: remaining)
             guard match.location != NSNotFound, match.length > 0 else { break }
-            result.addAttribute(.font, value: NSFont.systemFont(ofSize: 13, weight: .semibold), range: match)
+            result.addAttribute(.font, value: emphasis, range: match)
             remaining = NSRange(location: NSMaxRange(match), length: searchableLength - NSMaxRange(match))
         }
     }

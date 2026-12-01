@@ -106,6 +106,10 @@ import ClipboardModule
     check(NSApp.sendAction(try require(textButton.action), to: textButton.target, from: textButton), "invoke text action independently of button enabled state")
     check(pastes.isEmpty, "image direct text action rejects paste")
     check(rendering.rowMenu()?.items.contains { $0.title == "Сохранить как шаблон…" } == false, "image has no save template menu")
+    let imageMenu = try require(rendering.rowMenu())
+    expectEqual(imageMenu.items.last?.title, "Удалить")
+    check(imageMenu.items.contains { $0.title == "Текст с картинки" })
+    check(!imageMenu.items.contains { $0.title == "Исправить раскладку" || $0.title == "Убрать метки отслеживания" })
     let images = allSubviews(rendering.window.contentView).compactMap { $0 as? NSImageView }.filter { $0.image != nil && $0.bounds.width > 100 }
     check(!images.isEmpty, "large image reached preview")
     for image in images {
@@ -165,7 +169,7 @@ import ClipboardModule
     checkFooter()
     rendering.select(ids: [first, id])
     check(buttons.filter { $0.keyEquivalent == "\r" }.allSatisfy { !$0.isEnabled }, "mixed image selection cannot join")
-    check(rendering.rowMenu()?.items.first(where: { $0.title == "Склеить" })?.isEnabled == false, "mixed image join menu disabled")
+    check(rendering.rowMenu()?.items.first(where: { $0.title == "Вставить" })?.isEnabled == false, "mixed image join menu disabled")
     check(rendering.window.frame == before, "multiple selection keeps panel frame")
     let fileItems = ["file:///tmp/one%20two.txt", "file:///tmp/three.txt"].map { SnapshotItem(reps: [Representation(type: "public.file-url", data: Data($0.utf8))]) }
     let fileClip = try require(classify(Snapshot(items: fileItems, sourceBundleID: "invalid.pult.checks.Telegram")))
@@ -292,7 +296,7 @@ import ClipboardModule
         expectEqual(value.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, NSFont.systemFont(ofSize: 13))
     }
     let match = (searchLabel.stringValue as NSString).range(of: "Café")
-    expectEqual(searchLabel.attributedStringValue.attribute(.foregroundColor, at: match.location, effectiveRange: nil) as? NSColor, NSColor.alternateSelectedControlTextColor)
+    expectEqual(searchLabel.attributedStringValue.attribute(.foregroundColor, at: match.location, effectiveRange: nil) as? NSColor, HistoryRowPalette.colors(dark: false, selected: true, active: true).text)
     check(table.numberOfRows >= 2, "search regression includes an unselected result")
     for row in 0..<table.numberOfRows {
         let cell = try require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
@@ -304,7 +308,7 @@ import ClipboardModule
         check(abs(titleBaseline - shortcutBaseline) < 0.5, "shortcut and search title share the first baseline")
         let range = (label.stringValue as NSString).range(of: "Café")
         expectEqual(label.attributedStringValue.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont, NSFont.systemFont(ofSize: 13, weight: .semibold))
-        expectEqual(label.attributedStringValue.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor, table.selectedRowIndexes.contains(row) ? NSColor.alternateSelectedControlTextColor : NSColor.labelColor)
+        expectEqual(label.attributedStringValue.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor, table.selectedRowIndexes.contains(row) ? HistoryRowPalette.colors(dark: false, selected: true, active: true).text : NSColor.labelColor)
     }
     rendering.handleKeyEvent(normalReturn)
     expectEqual(pastes.last?.0, [searchID])
@@ -410,9 +414,12 @@ import ClipboardModule
     check(abs(shortcut.width - 32) < 0.5 && abs(cell.bounds.maxX - 20 - shortcut.maxX - 8) < 0.5, "shortcut column is 32 points with eight points to the selection edge")
     let pin = try rect("historyPin")
     check(abs(pin.midX - shortcut.midX) < 0.5 && abs(pin.midY - time.midY) < 0.5, "pin cell is centered below the shortcut on the time axis")
-    check(abs(pin.minX - checkmark.maxX - 6) < 0.5 && abs(checkmark.width - 12) < 0.5, "multiple-selection checkmark has a permanent twelve-point cell left of the pin")
+    let trash = try rect("historyDelete")
+    check(abs(pin.minX - trash.maxX - 12) < 0.5 && abs(trash.midY - pin.midY) < 0.5 && trash.size == pin.size, "trash shares the pin artwork size and time axis with twelve points between artwork")
+    check(abs(trash.minX - checkmark.maxX - 6) < 0.5 && abs(checkmark.width - 12) < 0.5, "multiple-selection checkmark has a permanent twelve-point cell left of the actions")
     let title = try rect("historyTitle")
-    check(abs(shortcut.minX - title.maxX - 12) < 0.5, "every title ends twelve points before the fixed shortcut column")
+    check(!title.intersects(trash.insetBy(dx: -6, dy: -6)), "delete hit area never overlaps the title")
+    check(abs(shortcut.minX - title.maxX - 32) < 0.5, "every title reserves room for the trash hit area before the fixed shortcut column")
     check(abs(time.minX - title.minX) < 0.5, "time always begins on the title vertical")
     check(abs(cell.bounds.height - 40) < 0.5, "two-line history rows have a forty-point step")
     let typeView = try require(allSubviews(cell).first { $0.identifier?.rawValue == "rowTypeSymbol" })
@@ -432,7 +439,7 @@ import ClipboardModule
     let color = try require(bitmap.colorAt(x: Int(point.x * 2), y: Int((root.isFlipped ? point.y : root.bounds.maxY - point.y) * 2))?.usingColorSpace(.deviceRGB))
     let backgroundPoint = root.convert(NSPoint(x: rect.minX + 2, y: rect.midY), from: table)
     let background = bitmap.colorAt(x: Int(backgroundPoint.x * 2), y: Int((root.isFlipped ? backgroundPoint.y : root.bounds.maxY - backgroundPoint.y) * 2))
-    let expected = try require((selected ? NSColor.selectedContentBackgroundColor : background)?.usingColorSpace(.deviceRGB))
+    let expected = try require((selected ? HistoryRowPalette.colors(dark: root.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua, selected: true, active: true).background : background)?.usingColorSpace(.deviceRGB))
     check(abs(color.redComponent - expected.redComponent) < 0.05 && abs(color.greenComponent - expected.greenComponent) < 0.05 && abs(color.blueComponent - expected.blueComponent) < 0.05, "scrolled row selection fill matches selected=\(selected): \(color), expected \(expected)")
 }
 

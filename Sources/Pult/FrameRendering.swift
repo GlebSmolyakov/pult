@@ -7,6 +7,11 @@ import CoreText
 
 private enum FrameError: Error { case arguments, bitmap, image, timeout }
 
+@MainActor private final class FrameSettingsWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+    override var isMainWindow: Bool { true }
+}
+
 private final class FrameDefaults: UserDefaults {
     private var values: [String: Any] = [:]
     override func object(forKey defaultName: String) -> Any? { values[defaultName] }
@@ -18,6 +23,7 @@ private final class FrameDefaults: UserDefaults {
     override func double(forKey defaultName: String) -> Double { values[defaultName] as? Double ?? 0 }
     override func bool(forKey defaultName: String) -> Bool { values[defaultName] as? Bool ?? false }
     override func data(forKey defaultName: String) -> Data? { values[defaultName] as? Data }
+    override func string(forKey defaultName: String) -> String? { values[defaultName] as? String }
     override func stringArray(forKey defaultName: String) -> [String]? { values[defaultName] as? [String] }
 }
 
@@ -171,7 +177,7 @@ private final class FrameDefaults: UserDefaults {
         model.records = try store.list()
         model.snippets = try store.snippets()
         let visible = CGRect(x: 0, y: 0, width: screen.width, height: screen.height - 25)
-        let rendering = HistoryPanelRendering(model: model, visibleFrame: visible, destinationName: "Почта", destinationBundleID: "com.apple.mail")
+        let rendering = HistoryPanelRendering(model: model, visibleFrame: visible, destinationName: "Почта", destinationBundleID: "com.apple.mail", settings: settings)
         rendering.window.appearance = appearance
         guard let content = rendering.window.contentView else { throw FrameError.bitmap }
         let panelFrame = rendering.window.frame
@@ -190,6 +196,10 @@ private final class FrameDefaults: UserDefaults {
         setRenderingMaterial(content)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var texts: [String: [String]] = [:]
+        var rowGeometry: [String: [[String: Any]]] = [:]
+        var controlGeometry: [String: [String: Any]] = [:]
+        var typography: [String: [[String: Any]]] = [:]
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         func capture(_ name: String, view: NSView = content) throws -> NSImage {
             let deadline = Date().addingTimeInterval(5)
             repeat {
@@ -205,14 +215,22 @@ private final class FrameDefaults: UserDefaults {
                 view.subviews.forEach(invalidate)
             }
             invalidate(canvas)
+            if view !== canvas { invalidate(view) }
             canvas.displayIfNeeded()
             view.displayIfNeeded()
             let isPanel = view === content
             let captureView = isPanel ? canvas : view
             let captureRect = isPanel ? panelFrame : view.bounds
             let rep = try bitmap(size: captureView.bounds.size, scale: 2)
+            guard let context = NSGraphicsContext(bitmapImageRep: rep) else { throw FrameError.bitmap }
             view.effectiveAppearance.performAsCurrentDrawingAppearance {
-                captureView.cacheDisplay(in: captureView.bounds, to: rep)
+                if name.hasPrefix("09-settings-") {
+                    context.cgContext.setAllowsFontSmoothing(false)
+                    context.cgContext.setShouldSmoothFonts(false)
+                    captureView.displayIgnoringOpacity(captureView.bounds, in: context)
+                } else {
+                    captureView.cacheDisplay(in: captureView.bounds, to: rep)
+                }
             }
             let output: NSBitmapImageRep
             if isPanel {
@@ -224,11 +242,66 @@ private final class FrameDefaults: UserDefaults {
             guard let data = output.representation(using: .png, properties: [:]) else { throw FrameError.image }
             try data.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
             texts[name] = visibleTexts(view)
+            if name.hasPrefix("09-settings-") || name == "25-typography" {
+                typography[name] = descendants(view).compactMap { child in
+                    guard let control = child as? NSControl, control is NSTextField || control is NSButton, !control.isHiddenOrHasHiddenAncestor, let font = control.font else { return nil }
+                    let rect = control.convert(control.bounds, to: view)
+                    var parent = control.superview
+                    var effects: [String] = []
+                    while let ancestor = parent {
+                        if let effect = ancestor as? NSVisualEffectView { effects.append("\(effect.material.rawValue):\(effect.blendingMode.rawValue)") }
+                        parent = ancestor.superview
+                    }
+                    let color = (control as? NSTextField)?.textColor?.usingColorSpace(.sRGB)
+                    let text = (control as? NSButton)?.title ?? (control as? NSPopUpButton)?.titleOfSelectedItem ?? control.stringValue
+                    return ["text": text, "class": String(describing: type(of: control)), "font": font.fontName, "size": font.pointSize,
+                            "weight": NSFontManager.shared.weight(of: font), "traits": font.fontDescriptor.symbolicTraits.rawValue,
+                            "textColor": color.map { [$0.redComponent, $0.greenComponent, $0.blueComponent, $0.alphaComponent] } ?? [],
+                            "vibrancy": control.allowsVibrancy, "visualEffectAncestors": effects,
+                            "heading": control.identifier?.rawValue == "settingsSectionHeading", "body": control.isDescendant(of: view === content ? content : view.window?.contentView ?? view),
+                            "rect": [rect.minX * 2, (view.bounds.maxY - rect.maxY) * 2, rect.width * 2, rect.height * 2]]
+                }
+            }
+            if isPanel, let tabs = descendants(content).first(where: { $0.identifier?.rawValue == "historyTabs" }) {
+                let rect = tabs.convert(tabs.bounds, to: content)
+                controlGeometry[name] = ["tabs": [rect.minX * 2, (content.bounds.maxY - rect.maxY) * 2, rect.width * 2, rect.height * 2]]
+            }
+            if isPanel, let table = descendants(content).compactMap({ $0 as? NSTableView }).first {
+                rowGeometry[name] = (0..<table.numberOfRows).compactMap { row in
+                    guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) else { return nil }
+                    var fields: [String: Any] = ["row": row]
+                    for field in descendants(cell).compactMap({ $0 as? NSTextField }) {
+                        guard let identifier = field.identifier?.rawValue, ["historyTitle", "historyTime"].contains(identifier) else { continue }
+                        let key = identifier == "historyTime" ? "historyDetail" : identifier
+                        let rect = field.convert(field.bounds, to: content)
+                        fields[key] = [rect.minX * 2, (content.bounds.maxY - rect.maxY) * 2, rect.width * 2, rect.height * 2]
+                    }
+                    let rect = table.convert(table.rect(ofRow: row), to: content)
+                    fields["bounds"] = [rect.minX * 2, (content.bounds.maxY - rect.maxY) * 2, rect.width * 2, rect.height * 2]
+                    return fields
+                }
+            }
             let image = NSImage(size: captureRect.size)
             image.addRepresentation(output)
             return image
         }
         _ = try capture("01-open")
+        if let table = descendants(content).compactMap({ $0 as? NSTableView }).first {
+            if let cell = table.view(atColumn: 0, row: 1, makeIfNecessary: true), let field = descendants(cell).compactMap({ $0 as? NSTextField }).first(where: { $0.identifier?.rawValue == "historyTitle" }) {
+                let original = field.attributedStringValue
+                let font = original.attribute(.font, at: 0, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 13)
+                field.attributedStringValue = NSAttributedString(string: "Оформление", attributes: [.font: font, .foregroundColor: NSColor.labelColor])
+                _ = try capture("25-typography")
+                field.attributedStringValue = original
+            }
+            table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+            _ = try capture("21-mouse-selection")
+            rendering.setRowState(active: true, hoveredRow: 2)
+            _ = try capture("22-hover")
+            rendering.setRowState(active: false)
+            _ = try capture("23-inactive")
+            rendering.setRowState(active: true)
+        }
         rendering.select(ids: [fixture.image])
         _ = try capture("02-image")
         rendering.search("истории")
@@ -247,18 +320,21 @@ private final class FrameDefaults: UserDefaults {
         model.records = records
         rendering.search("несуществующий-запрос-947")
         _ = try capture("08-notfound")
-        let settingsWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 620, height: 386), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        settingsWindow.isReleasedWhenClosed = false
-        settingsWindow.title = "Настройки Пульта"
-        settingsWindow.appearance = appearance
         let applicationFixtures = ["com.apple.Safari", "com.apple.mail", "com.apple.Terminal"]
         settings.excludedBundleIDs = applicationFixtures
         settings.layoutExcludedBundleIDs = applicationFixtures
         let applications = try SettingsApplication.fixtures(paths: ["/Applications/Safari.app", "/System/Applications/Mail.app", "/System/Applications/Utilities/Terminal.app"])
-        let settingsView = SettingsView(settings: settings, clipboard: clipboard, applications: applications)
-        settingsWindow.contentView = settingsView
         for section in SettingsView.sections {
+            let settingsWindow = FrameSettingsWindow(contentRect: CGRect(x: 0, y: 0, width: 620, height: 386), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+            settingsWindow.isReleasedWhenClosed = false
+            settingsWindow.title = "Настройки Пульта"
+            settingsWindow.appearance = appearance
+            let settingsView = SettingsView(settings: settings, clipboard: clipboard, applications: applications)
             settingsView.selectSection(section.0)
+            settingsWindow.contentView = settingsView
+            settingsWindow.becomeKey()
+            settingsWindow.becomeMain()
+            controlGeometry["09-settings-" + section.0] = ["keyWindow": settingsWindow.isKeyWindow, "offscreenFixture": true]
             _ = try capture("09-settings-" + section.0, view: settingsWindow.contentView?.superview ?? settingsView)
         }
         rendering.search("")
@@ -269,11 +345,22 @@ private final class FrameDefaults: UserDefaults {
         rendering.select(ids: [model.filtered[0].id])
         _ = try capture("11-pinned")
         _ = try capture("12-pinned-tab")
+        if let pin = descendants(content).compactMap({ $0 as? NSButton }).first(where: { $0.identifier?.rawValue == "historyPin" && !$0.isHidden }), let action = pin.action {
+            NSApp.sendAction(action, to: pin.target, from: pin)
+            _ = try capture("24-unpinned-undo")
+            if let restore = descendants(content).compactMap({ $0 as? NSButton }).first(where: { $0.identifier?.rawValue == "restorePin" && !$0.isHidden }), let action = restore.action {
+                NSApp.sendAction(action, to: restore.target, from: restore)
+                _ = try capture("25-restored-pin")
+            }
+        }
         let menuDelegate = AppDelegate(settings: settings)
         let menu = "Контекстное меню строки\n" + describeMenu(rendering.rowMenu()) + "\nМеню Пульта\n" + describeMenu(menuDelegate.menuForRendering(settings: settings))
         try menu.write(to: folder.appendingPathComponent("menu.txt"), atomically: true, encoding: .utf8)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try JSONSerialization.data(withJSONObject: typography, options: [.prettyPrinted, .sortedKeys]).write(to: folder.appendingPathComponent("typography.json"), options: .atomic)
+        try JSONSerialization.data(withJSONObject: rowGeometry, options: [.prettyPrinted, .sortedKeys]).write(to: folder.appendingPathComponent("row-geometry.json"), options: .atomic)
+        try JSONSerialization.data(withJSONObject: controlGeometry, options: [.prettyPrinted, .sortedKeys]).write(to: folder.appendingPathComponent("control-geometry.json"), options: .atomic)
         try encoder.encode(texts).write(to: folder.appendingPathComponent("texts.json"), options: .atomic)
     }
 
@@ -282,7 +369,7 @@ private final class FrameDefaults: UserDefaults {
             if item.isSeparatorItem { return "—" }
             let flags = item.keyEquivalentModifierMask
             let keys = (flags.contains(.control) ? "⌃" : "") + (flags.contains(.option) ? "⌥" : "") + (flags.contains(.shift) ? "⇧" : "") + (flags.contains(.command) ? "⌘" : "")
-            let key = item.keyEquivalent == "\r" ? "↩" : item.keyEquivalent.uppercased()
+            let key = item.keyEquivalent == "\r" ? "↩" : item.keyEquivalent == "\u{8}" ? "⌫" : item.keyEquivalent.uppercased()
             return item.title + (key.isEmpty ? "" : "\t" + keys + key)
         }.joined(separator: "\n") + "\n"
     }

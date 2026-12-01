@@ -6,6 +6,13 @@ import Carbon.HIToolbox
 import ScreenshotModule
 import UniformTypeIdentifiers
 
+@MainActor private func settingsTypography(_ view: NSView) {
+    if let control = view as? NSControl {
+        control.font = .systemFont(ofSize: 13, weight: control.identifier?.rawValue == "settingsSectionHeading" ? .semibold : .regular)
+    }
+    view.subviews.forEach(settingsTypography)
+}
+
 @MainActor private func settingsRecorder(_ combo: KeyCombo, apply: @escaping (KeyCombo) -> KeyCombo) -> RecorderButton {
     let recorder = RecorderButton()
     recorder.combo = combo
@@ -22,7 +29,7 @@ import UniformTypeIdentifiers
 
 @MainActor private func settingsNote(_ text: String) -> NSTextField {
     let label = NSTextField(labelWithString: text)
-    label.font = .systemFont(ofSize: 11)
+    label.font = .systemFont(ofSize: 13)
     label.textColor = .secondaryLabelColor
     return label
 }
@@ -46,6 +53,7 @@ import UniformTypeIdentifiers
     func group(_ title: String, rows: [(String, NSView)]) {
         let heading = NSTextField(labelWithString: title)
         heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        heading.identifier = NSUserInterfaceItemIdentifier("settingsSectionHeading")
         let grid = NSGridView(views: rows.map { title, value in
             let label = NSTextField(labelWithString: title)
             label.alignment = .right
@@ -67,6 +75,7 @@ import UniformTypeIdentifiers
     func wideGroup(_ title: String, content: NSView) {
         let heading = NSTextField(labelWithString: title)
         heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        heading.identifier = NSUserInterfaceItemIdentifier("settingsSectionHeading")
         let section = NSStackView(views: [heading, content])
         section.orientation = .vertical
         section.alignment = .leading
@@ -174,12 +183,14 @@ import UniformTypeIdentifiers
         guard let application = applications[bundleID] ?? SettingsApplication.installed(bundleID) else {
             let name = bundleID.split(separator: ".").last.map(String.init) ?? bundleID
             let label = NSTextField(labelWithString: name)
+            label.font = .systemFont(ofSize: 13)
             label.textColor = .secondaryLabelColor
             label.lineBreakMode = .byTruncatingMiddle
             label.toolTip = bundleID
             return label
         }
         let label = NSTextField(labelWithString: application.name)
+        label.font = .systemFont(ofSize: 13)
         label.lineBreakMode = .byTruncatingMiddle
         let icon = NSImageView(image: application.icon)
         icon.imageScaling = .scaleProportionallyDown
@@ -200,6 +211,7 @@ import UniformTypeIdentifiers
     private let login = NSButton(checkboxWithTitle: "Запускать при входе", target: nil, action: nil)
     private let pause = NSButton(checkboxWithTitle: "Приостановить запись", target: nil, action: nil)
     private let permissions = NSStackView()
+    private let appearanceChoice = NSPopUpButton()
     init(settings: PultSettings, canClear: Bool, clear: @escaping () -> Void) {
         self.settings = settings; self.clear = clear
         super.init(height: 386)
@@ -207,14 +219,27 @@ import UniformTypeIdentifiers
         pause.target = self; pause.action = #selector(togglePause)
         let clearButton = NSButton(title: "Очистить историю…", target: self, action: #selector(clearHistory))
         clearButton.isEnabled = canClear
-        group("Приложение", rows: [("", login), ("Запись буфера", pause)])
+        appearanceChoice.addItems(withTitles: PultAppearance.allCases.map(\.title))
+        appearanceChoice.target = self
+        appearanceChoice.action = #selector(changeAppearance)
+        appearanceChoice.identifier = NSUserInterfaceItemIdentifier("appearanceChoice")
+        NotificationCenter.default.addObserver(self, selector: #selector(syncAppearance), name: .pultSettingsDidChange, object: settings)
+        group("Приложение", rows: [("", login), ("Оформление", appearanceChoice), ("Запись буфера", pause)])
         group("История", rows: [("Хранение", NSTextField(labelWithString: "на этом Mac, зашифровано")), ("", clearButton)])
         permissions.orientation = .vertical; permissions.alignment = .leading; permissions.spacing = 10
         wideGroup("Разрешения", content: permissions)
         refresh()
     }
     required init?(coder: NSCoder) { fatalError() }
+    deinit { NotificationCenter.default.removeObserver(self) }
+    @objc private func changeAppearance() {
+        settings.appearance = PultAppearance.allCases[appearanceChoice.indexOfSelectedItem]
+    }
+    @objc private func syncAppearance() {
+        appearanceChoice.selectItem(at: PultAppearance.allCases.firstIndex(of: settings.appearance) ?? 0)
+    }
     func refresh() {
+        syncAppearance()
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         pause.state = settings.recordingPaused ? .on : .off
         permissions.arrangedSubviews.forEach { permissions.removeArrangedSubview($0); $0.removeFromSuperview() }
@@ -233,6 +258,7 @@ import UniformTypeIdentifiers
         })
         grid.columnSpacing = 16; grid.rowSpacing = 12; grid.yPlacement = .center
         grid.column(at: 0).width = 180; grid.column(at: 0).xPlacement = .trailing
+        settingsTypography(grid)
         permissions.addArrangedSubview(grid)
     }
     @objc private func togglePause() { settings.recordingPaused = pause.state == .on }
@@ -314,7 +340,7 @@ import UniformTypeIdentifiers
         slider.widthAnchor.constraint(equalToConstant: 220).isActive = true
         slider.setAccessibilityLabel("Затемнение экрана")
         percent.stringValue = "\(Int((settings.screenshotDimLevel * 100).rounded())) %"
-        percent.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        percent.font = .systemFont(ofSize: 13)
         percent.widthAnchor.constraint(equalToConstant: 48).isActive = true
         group("Снимок области", rows: [("Сочетание", recorder), ("Папка сохранения", folder)])
         group("Редактор", rows: [("Затемнение экрана", NSStackView(views: [slider, percent])), ("Сохранить", settingsNote("⌃S — сохранить PNG и закрыть")), ("Скопировать", settingsNote("⌃C — скопировать и закрыть"))])
@@ -402,6 +428,7 @@ import UniformTypeIdentifiers
         page.frame.origin = .zero
         addSubview(page)
         (page as? GeneralSettingsView)?.refresh()
+        settingsTypography(page)
         page.layoutSubtreeIfNeeded()
         page.setFrameSize(NSSize(width: 620, height: page.stack.fittingSize.height + 40))
         if let window {
@@ -539,7 +566,7 @@ import UniformTypeIdentifiers
         saveButton.target = self
         saveButton.action = #selector(saveSnippet)
         errorLabel.textColor = .systemRed
-        errorLabel.font = .systemFont(ofSize: 11)
+        errorLabel.font = .systemFont(ofSize: 13)
         revealButton.target = self
         revealButton.action = #selector(revealText)
         revealButton.isHidden = true
@@ -564,6 +591,7 @@ import UniformTypeIdentifiers
             ])
         }
         saveButton.keyEquivalent = "\r"
+        settingsTypography(editor)
         editorPanel = panel
         let stack = NSStackView(views: [list, buttons])
         stack.orientation = .vertical
@@ -686,6 +714,7 @@ import UniformTypeIdentifiers
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let snippet = rows[row]
         let label = NSTextField(labelWithString: snippet.title + (snippet.hotkey.map { "    " + $0.displayString } ?? ""))
+        label.font = .systemFont(ofSize: 13)
         if clipboard?.snippetHotkeyErrors[snippet.id] != nil { label.textColor = .systemRed }
         return label
     }

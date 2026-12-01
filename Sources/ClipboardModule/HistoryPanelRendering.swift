@@ -1,4 +1,5 @@
 import AppKit
+import PultCore
 
 public func historyPanelSize(visibleFrame: CGRect) -> CGSize {
     let preferred = CGSize(width: 880, height: 520)
@@ -19,9 +20,9 @@ public func historyPanelSize(visibleFrame: CGRect) -> CGSize {
         set { panel.visibleFrameForRendering = newValue }
     }
 
-    public init(model: HistoryModel, visibleFrame: CGRect, destinationName: String? = nil, destinationBundleID: String? = nil, onPaste: @escaping ([Int64], Bool) -> Void = { _, _ in }, onCreateSnippet: @escaping (SnippetDraft) -> Void = { _ in }) {
+    public init(model: HistoryModel, visibleFrame: CGRect, destinationName: String? = nil, destinationBundleID: String? = nil, onPaste: @escaping ([Int64], Bool) -> Void = { _, _ in }, onCreateSnippet: @escaping (SnippetDraft) -> Void = { _ in }, settings: PultSettings = .shared) {
         self.model = model
-        panel = HistoryPanel(model: model, paste: { selection, textOnly in
+        panel = HistoryPanel(model: model, settings: settings, paste: { selection, textOnly in
             onPaste(selection.compactMap { if case .clip(let record) = $0 { return record.id }; return nil }, textOnly)
         }, snippet: { _ in }, action: { _, _ in }, createSnippet: onCreateSnippet)
         panel.rendersOffscreen = true
@@ -31,6 +32,13 @@ public func historyPanelSize(visibleFrame: CGRect) -> CGSize {
         panel.resetForOpening()
     }
 
+    public var screenshotInProgress: Bool { panel.screenshotInProgress }
+    public func appearanceMenu() -> NSMenu { panel.appearanceMenu() }
+    public func setRowState(active: Bool, hoveredRow: Int? = nil) {
+        panel.activeForRendering = active
+        panel.hoveredRowForRendering = hoveredRow
+    }
+    public func resignKeyForRendering() { panel.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: panel)) }
     public func search(_ query: String) { panel.setSearchQuery(query) }
     public func selectTab(_ tab: HistoryTab) { panel.selectTab(tab) }
     public func resetForOpening() { panel.resetForOpening() }

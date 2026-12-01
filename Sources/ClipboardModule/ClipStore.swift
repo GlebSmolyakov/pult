@@ -13,7 +13,15 @@ public struct ClipRecord: Identifiable, Equatable, Sendable {
     public let pinned: Bool
     public let bytes: Int
     public let expires: Double?
+    public let hasTrackingLinks: Bool
     public var displayText: String { expires == nil ? text : String(text.prefix(4)) + "•••" }
+    var identity: ClipIdentity { ClipIdentity(id: id, hash: hash, created: created) }
+}
+
+struct ClipIdentity: Hashable, Sendable {
+    let id: Int64
+    let hash: String
+    let created: Double
 }
 
 public struct ClipStoreError: Error {
@@ -25,6 +33,7 @@ public final class ClipStore: @unchecked Sendable {
     private let queue = DispatchQueue(label: "local.pult.clipboard.sqlite")
     private var database: OpaquePointer?
     private var deletionCleanupPending = false
+    private let linkEligibility = NSCache<NSString, NSNumber>()
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     public static func defaultPath() throws -> String {
@@ -50,6 +59,7 @@ public final class ClipStore: @unchecked Sendable {
                 try run("CREATE TABLE IF NOT EXISTS clips(id INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, text BLOB NOT NULL, source TEXT, created REAL NOT NULL, used REAL NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL, expires REAL)")
                 try run("CREATE TABLE IF NOT EXISTS reps(clip_id INTEGER NOT NULL REFERENCES clips(id) ON DELETE CASCADE, item INTEGER NOT NULL, type TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(clip_id, item, type))")
                 try run("CREATE INDEX IF NOT EXISTS clips_order ON clips(pinned DESC, used DESC)")
+                try run("CREATE TEMP TABLE presentation_holds(session TEXT NOT NULL, id INTEGER NOT NULL, hash TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(id,hash,created,session))")
                 try run("CREATE TABLE IF NOT EXISTS snippets(id INTEGER PRIMARY KEY, title TEXT NOT NULL, text BLOB NOT NULL, hotkey TEXT UNIQUE, created REAL NOT NULL)")
                 let version = try statement("PRAGMA user_version") { stmt -> Int32 in
                     guard sqlite3_step(stmt) == SQLITE_ROW else { throw ClipStoreError(code: SQLITE_ERROR) }
@@ -338,7 +348,16 @@ public final class ClipStore: @unchecked Sendable {
                     if result == SQLITE_DONE { return records }
                     guard result == SQLITE_ROW else { throw ClipStoreError(code: result) }
                     guard let kind = ClipKind(rawValue: string(stmt, 2)) else { continue }
-                    records.append(ClipRecord(id: sqlite3_column_int64(stmt, 0), hash: string(stmt, 1), kind: kind, text: String(decoding: try cipher.decrypt(blob(stmt, 3), context: string(stmt, 1)), as: UTF8.self), source: sqlite3_column_type(stmt, 4) == SQLITE_NULL ? nil : string(stmt, 4), created: sqlite3_column_double(stmt, 5), used: sqlite3_column_double(stmt, 6), pinned: sqlite3_column_int(stmt, 7) != 0, bytes: Int(sqlite3_column_int64(stmt, 8)), expires: sqlite3_column_type(stmt, 9) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 9)))
+                    let hash = string(stmt, 1)
+                    let text = String(decoding: try cipher.decrypt(blob(stmt, 3), context: hash), as: UTF8.self)
+                    let eligible: Bool
+                    if let cached = linkEligibility.object(forKey: hash as NSString) { eligible = cached.boolValue }
+                    else {
+                        eligible = (kind == .text || kind == .url) && linksContainTracking(text)
+                        linkEligibility.countLimit = 2000
+                        linkEligibility.setObject(NSNumber(value: eligible), forKey: hash as NSString)
+                    }
+                    records.append(ClipRecord(id: sqlite3_column_int64(stmt, 0), hash: string(stmt, 1), kind: kind, text: text, source: sqlite3_column_type(stmt, 4) == SQLITE_NULL ? nil : string(stmt, 4), created: sqlite3_column_double(stmt, 5), used: sqlite3_column_double(stmt, 6), pinned: sqlite3_column_int(stmt, 7) != 0, bytes: Int(sqlite3_column_int64(stmt, 8)), expires: sqlite3_column_type(stmt, 9) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 9), hasTrackingLinks: eligible))
                 }
             }
         }
@@ -397,6 +416,42 @@ public final class ClipStore: @unchecked Sendable {
         }
     }
 
+    func setPinned(_ record: ClipRecord, _ pinned: Bool, retainingFor session: UUID?) throws {
+        try queue.sync {
+            try transaction {
+                if let session, !pinned {
+                    try statement("INSERT OR REPLACE INTO presentation_holds SELECT ?,id,hash,created FROM clips WHERE id=? AND hash=? AND created=? AND expires IS NULL") { stmt in
+                        try bind(session.uuidString, to: 1, in: stmt)
+                        try check(sqlite3_bind_int64(stmt, 2, record.id))
+                        try bind(record.hash, to: 3, in: stmt)
+                        try check(sqlite3_bind_double(stmt, 4, record.created))
+                        try step(stmt)
+                    }
+                }
+                try statement("UPDATE clips SET pinned=? WHERE id=? AND hash=? AND created=? AND expires IS NULL") { stmt in
+                    try check(sqlite3_bind_int(stmt, 1, pinned ? 1 : 0))
+                    try check(sqlite3_bind_int64(stmt, 2, record.id))
+                    try bind(record.hash, to: 3, in: stmt)
+                    try check(sqlite3_bind_double(stmt, 4, record.created))
+                    try step(stmt)
+                }
+            }
+        }
+    }
+
+    func releasePresentation(_ session: UUID) throws {
+        try queue.sync {
+            try statement("DELETE FROM presentation_holds WHERE session=?") { stmt in
+                try bind(session.uuidString, to: 1, in: stmt)
+                try step(stmt)
+            }
+        }
+    }
+
+    private func discardMissingPresentationHolds() throws {
+        try run("DELETE FROM presentation_holds WHERE NOT EXISTS (SELECT 1 FROM clips WHERE clips.id=presentation_holds.id AND clips.hash=presentation_holds.hash AND clips.created=presentation_holds.created)")
+    }
+
     public func delete(id: Int64) throws {
         try queue.sync {
             try transaction {
@@ -405,6 +460,7 @@ public final class ClipStore: @unchecked Sendable {
                     try step(stmt)
                 }
                 if sqlite3_changes(database) > 0 { try markDeletionCleanup() }
+                try discardMissingPresentationHolds()
             }
             try finishDeletionCleanup()
         }
@@ -419,6 +475,7 @@ public final class ClipStore: @unchecked Sendable {
                     try step(stmt)
                 }
                 if sqlite3_changes(database) > 0 { try markDeletionCleanup() }
+                try discardMissingPresentationHolds()
             }
             try finishDeletionCleanup()
         }
@@ -429,6 +486,7 @@ public final class ClipStore: @unchecked Sendable {
             try transaction {
                 try run("DELETE FROM clips WHERE pinned=0")
                 if sqlite3_changes(database) > 0 { try markDeletionCleanup() }
+                try discardMissingPresentationHolds()
             }
             try finishDeletionCleanup()
         }
@@ -437,24 +495,28 @@ public final class ClipStore: @unchecked Sendable {
     @discardableResult public func prune(now: Double = Date().timeIntervalSince1970, retentionDays: Int, maxItems: Int, maxBytes: Int = Int.max) throws -> Bool {
         try queue.sync {
             let before = sqlite3_total_changes64(database)
+            let held = "EXISTS (SELECT 1 FROM presentation_holds AS hold WHERE hold.id=clips.id AND hold.hash=clips.hash AND hold.created=clips.created)"
+            let protected = "(pinned=1 OR \(held))"
+            let disposable = "(pinned=0 AND NOT \(held))"
             try transaction {
                 try statement("DELETE FROM clips WHERE expires<=?") { stmt in
                     try check(sqlite3_bind_double(stmt, 1, now))
                     try step(stmt)
                 }
-                try statement("DELETE FROM clips WHERE pinned=0 AND used<?") { stmt in
+                try statement("DELETE FROM clips WHERE \(disposable) AND used<?") { stmt in
                     try check(sqlite3_bind_double(stmt, 1, now - Double(retentionDays) * 86400))
                     try step(stmt)
                 }
-                try statement("DELETE FROM clips WHERE id IN (SELECT id FROM clips WHERE pinned=0 ORDER BY used DESC,id DESC LIMIT -1 OFFSET MAX(0,?-(SELECT COUNT(id) FROM clips WHERE pinned=1)))") { stmt in
+                try statement("DELETE FROM clips WHERE id IN (SELECT id FROM clips WHERE \(disposable) ORDER BY used DESC,id DESC LIMIT -1 OFFSET MAX(0,?-(SELECT COUNT(id) FROM clips WHERE \(protected))))") { stmt in
                     try check(sqlite3_bind_int64(stmt, 1, Int64(max(0, maxItems))))
                     try step(stmt)
                 }
-                try statement("DELETE FROM clips WHERE id IN (SELECT id FROM (SELECT id,SUM(bytes) OVER (ORDER BY used DESC,id DESC ROWS UNBOUNDED PRECEDING) AS running FROM clips WHERE pinned=0) WHERE running>MAX(0,?-(SELECT COALESCE(SUM(bytes),0) FROM clips WHERE pinned=1)))") { stmt in
+                try statement("DELETE FROM clips WHERE id IN (SELECT id FROM (SELECT id,SUM(bytes) OVER (ORDER BY used DESC,id DESC ROWS UNBOUNDED PRECEDING) AS running FROM clips WHERE \(disposable)) WHERE running>MAX(0,?-(SELECT COALESCE(SUM(bytes),0) FROM clips WHERE \(protected))))") { stmt in
                     try check(sqlite3_bind_int64(stmt, 1, Int64(max(0, maxBytes))))
                     try step(stmt)
                 }
                 if sqlite3_total_changes64(database) != before { try markDeletionCleanup() }
+                try discardMissingPresentationHolds()
             }
             let changed = sqlite3_total_changes64(database) != before
             try finishDeletionCleanup()

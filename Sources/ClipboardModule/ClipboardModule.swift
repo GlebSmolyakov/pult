@@ -85,7 +85,7 @@ private struct PasteRequest: Sendable {
         let target = NSWorkspace.shared.frontmostApplication
         targetPID = target?.processIdentifier
         if panel == nil {
-            panel = HistoryPanel(model: model, paste: { [weak self] selection, textOnly in self?.paste(selection, textOnly: textOnly) }, snippet: { [weak self] snippet in self?.pasteSnippet(snippet, expectedPID: self?.targetPID) }, action: { [weak self] action, record in self?.perform(action, record: record) }, createSnippet: { [weak self] draft in self?.onCreateSnippet?(draft) })
+            panel = HistoryPanel(model: model, settings: settings, paste: { [weak self] selection, textOnly in self?.paste(selection, textOnly: textOnly) }, snippet: { [weak self] snippet in self?.pasteSnippet(snippet, expectedPID: self?.targetPID) }, action: { [weak self] action, record in self?.perform(action, record: record) }, createSnippet: { [weak self] draft in self?.onCreateSnippet?(draft) }, copy: { [weak self] selection in self?.paste(selection, textOnly: false, copyOnly: true) })
         }
         panel?.setPasteDestination(name: target?.localizedName, bundleID: target?.bundleIdentifier, icon: target?.icon)
         model.reload()
@@ -132,11 +132,11 @@ private struct PasteRequest: Sendable {
         return true
     }
 
-    private func paste(_ selection: [HistorySelection], textOnly: Bool) {
+    private func paste(_ selection: [HistorySelection], textOnly: Bool, copyOnly: Bool = false) {
         guard !selection.isEmpty else { return }
         let records = selection.compactMap { value -> ClipRecord? in if case .clip(let record) = value { return record }; return nil }
         guard !textOnly || !records.contains(where: { $0.kind == .image }) else { return }
-        let request = request(records: records, pid: targetPID)
+        let request = request(records: records, pid: copyOnly ? NSWorkspace.shared.frontmostApplication?.processIdentifier : targetPID)
         panel?.orderOut(nil)
         let store = model.store
         model.workQueue.async { [weak self] in
@@ -159,7 +159,7 @@ private struct PasteRequest: Sendable {
                 let unavailable = missing
                 DispatchQueue.main.async {
                     guard let self, !self.cancelExpired(request), !unavailable else { return }
-                    if self.write(prepared, request: request) {
+                    if self.write(prepared, request: request, copyOnly: copyOnly) {
                         self.model.mutate { store in for record in records { try store.touch(id: record.id) } }
                     }
                 }
@@ -167,7 +167,7 @@ private struct PasteRequest: Sendable {
         }
     }
 
-    @discardableResult private func write(_ representations: [[Representation]], request: PasteRequest) -> Bool {
+    @discardableResult private func write(_ representations: [[Representation]], request: PasteRequest, copyOnly: Bool = false) -> Bool {
         guard !cancelExpired(request) else { return false }
         let pasteboardItems = representations.map { reps in
             let item = NSPasteboardItem()
@@ -183,6 +183,7 @@ private struct PasteRequest: Sendable {
             logger.error("Clipboard write failed")
             return false
         }
+        if copyOnly { return true }
         let expectedChangeCount = pasteboard.changeCount
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, logger] in
             guard let self, !self.cancelExpired(request) else { return }
