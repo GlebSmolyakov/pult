@@ -145,9 +145,20 @@ private func shotPixel(_ rep: NSBitmapImageRep, x: Int, y: Int) -> [UInt8] {
     session.onHide = { hidden += 1 }
     session.onClose = { closed.append($0) }
     session.onFailure = { errors.append($0) }
+    var reactivations: [UUID] = []
+    session.onReactivate = { reactivations.append($0) }
+    let captureID = session.startCapture()
+    session.deactivate(); session.deactivate()
+    expectEqual(session.captureID, captureID)
+    check(session.completeCapture(captureID)); check(!session.completeCapture(captureID))
+    let cancelledID = session.startCapture()
+    session.cancelCapture(); check(!session.completeCapture(cancelledID))
     session.begin(); session.deactivate()
-    check(!session.isOpen); expectEqual(prepareCalls, 0); expectEqual(copyCalls, 0)
-    expectEqual(hidden, 1); expectEqual(closed, [false])
+    check(session.isOpen && !session.isSuspended); expectEqual(prepareCalls, 0); expectEqual(copyCalls, 0)
+    expectEqual(hidden, 0); expectEqual(closed, []); expectEqual(reactivations.count, 1)
+    session.checkActivation(try require(reactivations.last), isActive: true, at: 0)
+    session.suspend(reason: .displaySleep)
+    check(!session.isOpen); expectEqual(hidden, 1); expectEqual(closed, [false])
     session.begin(); session.selected(); prepareFails = true
     let preparationFailure = try require(session.finish())
     check(preparationFailure.data == nil); check(session.isOpen); expectEqual(copyCalls, 0)
@@ -163,7 +174,12 @@ private func shotPixel(_ rep: NSBitmapImageRep, x: Int, y: Int) -> [UInt8] {
     check(!failedCopySavedFile.contains("Сохранено"))
     let failedBoth = try require(copyFailure.message(file: .failure(CheckFailure())))
     check(failedBoth.contains("Не удалось сохранить")); check(failedBoth.contains("Не удалось скопировать в буфер"))
+    let previousCopyCalls = copyCalls
     session.deactivate()
+    check(session.isOpen && !session.isSuspended); expectEqual(closed, [false]); expectEqual(hidden, 1)
+    expectEqual(copyCalls, previousCopyCalls)
+    session.checkActivation(try require(reactivations.last), isActive: true, at: 1)
+    session.suspend(reason: .sessionInactive)
     check(session.isOpen && session.isSuspended); expectEqual(closed, [false]); expectEqual(hidden, 2)
     let suspendedCalls = copyCalls
     session.deactivate(); expectEqual(copyCalls, suspendedCalls)
@@ -175,7 +191,12 @@ private func shotPixel(_ rep: NSBitmapImageRep, x: Int, y: Int) -> [UInt8] {
     let copiedFailedFile = try require(retried.message(file: .failure(CheckFailure())))
     check(copiedFailedFile.contains("Не удалось сохранить")); check(copiedFailedFile.contains("Скопировано в буфер"))
     session.begin(); session.selected(); session.deactivate()
+    check(session.isOpen && !session.isSuspended); expectEqual(closed, [false, true])
+    expectEqual(hidden, 2)
+    session.checkActivation(try require(reactivations.last), isActive: true, at: 2)
+    session.suspend(reason: .displayDisconnected)
     check(!session.isOpen); expectEqual(closed, [false, true, false])
+    try screenshotModalChecks(image: original)
     let history = ShotHistory(state)
     expectEqual(history.nextNumber, 1)
     var next = state

@@ -13,7 +13,7 @@ import AppKit
     public let source: CGImage
     public let scale: CGFloat
     public private(set) var history: ShotHistory
-    public var onFinish: ((Bool) -> Void)?
+    public var onFinish: ((ShotFinishReason) -> Void)?
     public var onSelected: (() -> Void)?
     public var otherScreenEditing = false
     public var selectingPreview = false
@@ -163,15 +163,16 @@ import AppKit
     @objc private func redoAction() { commitText(); history.redo(); refresh() }
     @objc private func saveAction() { finish(save: true) }
     @objc private func doneAction() { finish(save: false) }
-    public func finish(save: Bool) { commitText(); onFinish?(save) }
+    public func finish(save: Bool) { finish(reason: save ? .save : .done) }
+    private func finish(reason: ShotFinishReason) { commitText(); onFinish?(reason) }
     func handleKey(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if event.keyCode == 1, flags == .control { finish(save: true); return true }
         if event.keyCode == 6, flags == .command { undoAction(); return true }
         if event.keyCode == 6, flags == [.command, .shift] { redoAction(); return true }
-        if event.keyCode == 53 { finish(save: false); return true }
+        if event.keyCode == 53 { finish(reason: .escape); return true }
         if event.keyCode == 36 || event.keyCode == 76 {
-            if textField != nil { commitText() } else { finish(save: false) }
+            if textField != nil { commitText() } else { finish(reason: .returnKey) }
             return true
         }
         return false
@@ -179,7 +180,7 @@ import AppKit
     public override func keyDown(with event: NSEvent) { if !handleKey(event) { super.keyDown(with: event) } }
     public override func mouseDown(with event: NSEvent) {
         guard savedMessage == nil else { return }
-        if otherScreenEditing { finish(save: false); return }
+        if otherScreenEditing { finish(reason: .outside); return }
         window?.makeKeyAndOrderFront(nil)
         let p = convert(event.locationInWindow, from: nil)
         commitText()
@@ -191,7 +192,7 @@ import AppKit
             return abs(v.x - p.x) <= 7 && abs(v.y - p.y) <= 7
         }
         if activeHandle != nil { return }
-        guard initialSelection.contains(p) else { finish(save: false); return }
+        guard initialSelection.contains(p) else { finish(reason: .outside); return }
         if tool == .crop { return }
         if tool == .text { beginText(at: p); dragStart = nil; return }
         if tool == .number {
@@ -252,7 +253,7 @@ import AppKit
     }
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         if commandSelector == #selector(NSResponder.insertNewline(_:)) { commitText(); return true }
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) { finish(save: false); return true }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) { finish(reason: .escape); return true }
         return false
     }
     public func controlTextDidEndEditing(_ obj: Notification) { commitText() }
