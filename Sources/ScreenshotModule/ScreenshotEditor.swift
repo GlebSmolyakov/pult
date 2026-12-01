@@ -1,4 +1,7 @@
 import AppKit
+import os
+
+private let shotEditorLog = Logger(subsystem: "local.pult", category: "screenshot")
 
 @MainActor final class ShotWindow: NSWindow {
     override var canBecomeKey: Bool { true }
@@ -178,7 +181,9 @@ import AppKit
         return false
     }
     public override func keyDown(with event: NSEvent) { if !handleKey(event) { super.keyDown(with: event) } }
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     public override func mouseDown(with event: NSEvent) {
+        shotEditorLog.notice("mouse down")
         guard savedMessage == nil else { return }
         if otherScreenEditing { finish(reason: .outside); return }
         window?.makeKeyAndOrderFront(nil)
@@ -219,6 +224,7 @@ import AppKit
         refresh()
     }
     public override func mouseUp(with event: NSEvent) {
+        shotEditorLog.notice("mouse up\(self.dragStart == nil ? " without drag" : "", privacy: .public)")
         guard dragStart != nil else { return }
         defer { dragStart = nil; activeHandle = nil; draft = nil; previewSelection = nil; refresh() }
         if !isEditing {

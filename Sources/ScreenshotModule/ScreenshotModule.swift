@@ -292,6 +292,7 @@ import os
         windows.forEach { $0.orderFrontRegardless() }
         let mouse = NSEvent.mouseLocation
         let focused = windows.first { $0.frame.contains(mouse) } ?? windows.first
+        guard NSEvent.pressedMouseButtons == 0 || focused?.isKeyWindow != true else { return }
         focused?.makeKeyAndOrderFront(nil)
         if focused?.firstResponder == nil || focused?.firstResponder === focused {
             focused?.makeFirstResponder(focused?.contentView)
