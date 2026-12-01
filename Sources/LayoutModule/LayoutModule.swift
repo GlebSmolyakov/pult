@@ -531,7 +531,7 @@ public final class LayoutModule {
         case .application(let recipient):
             guard LayoutFrontmost.currentPID == recipient, !IsSecureEventInputEnabled() else { return }
             event.setIntegerValueField(.eventSourceUserData, value: Self.eventTag)
-            event.postToPid(recipient)
+            event.post(tap: .cgSessionEventTap)
         case .session:
             event.setIntegerValueField(.eventSourceUserData, value: Self.eventTag)
             event.post(tap: .cgSessionEventTap)
