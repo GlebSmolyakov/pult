@@ -1,122 +1,433 @@
 import AppKit
+import ServiceManagement
 import PultCore
 import ClipboardModule
 import Carbon.HIToolbox
+import ScreenshotModule
+import UniformTypeIdentifiers
 
-@MainActor private final class GeneralSettingsView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
-    private let settings: PultSettings
-    private let table = NSTableView()
-    private var fields: [Int: NSTextField] = [:]
-    private var steppers: [Int: NSStepper] = [:]
+@MainActor private func settingsRecorder(_ combo: KeyCombo, apply: @escaping (KeyCombo) -> KeyCombo) -> RecorderButton {
+    let recorder = RecorderButton()
+    recorder.combo = combo
+    recorder.bezelStyle = .rounded
+    recorder.target = recorder
+    recorder.action = #selector(RecorderButton.beginRecording)
+    recorder.onRecorded = { [weak recorder] value in
+        let accepted = apply(value)
+        if accepted != value { NSSound.beep() }
+        recorder?.combo = accepted
+    }
+    return recorder
+}
 
-    init(settings: PultSettings) {
-        self.settings = settings
-        super.init(frame: NSRect(x: 0, y: 0, width: 560, height: 460))
-        let recorder = RecorderButton()
-        recorder.settings = settings
-        recorder.title = settings.clipboardHotkey.displayString
-        recorder.bezelStyle = .rounded
-        recorder.target = recorder
-        recorder.action = #selector(RecorderButton.beginRecording)
-        let grid = NSGridView(views: [
-            [NSTextField(labelWithString: "Хоткей истории"), recorder],
-            [NSTextField(labelWithString: "Хранить, дней"), numberControl(tag: 0, value: settings.retentionDays, min: 1, max: 365, increment: 1)],
-            [NSTextField(labelWithString: "Не больше записей"), numberControl(tag: 1, value: settings.maxItems, min: 100, max: 10000, increment: 100)],
-            [NSTextField(labelWithString: "Не больше, МБ"), numberControl(tag: 2, value: settings.maxHistoryMegabytes, min: 1, max: 102400, increment: 1)]
+@MainActor private func settingsNote(_ text: String) -> NSTextField {
+    let label = NSTextField(labelWithString: text)
+    label.font = .systemFont(ofSize: 11)
+    label.textColor = .secondaryLabelColor
+    return label
+}
+
+@MainActor private class SettingsForm: NSView {
+    let stack = NSStackView()
+    init(height: CGFloat) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 620, height: height))
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 20
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 20)
         ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func group(_ title: String, rows: [(String, NSView)]) {
+        let heading = NSTextField(labelWithString: title)
+        heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        let grid = NSGridView(views: rows.map { title, value in
+            let label = NSTextField(labelWithString: title)
+            label.alignment = .right
+            return [label, value]
+        })
         grid.rowSpacing = 12
-        grid.columnSpacing = 18
+        grid.columnSpacing = 16
+        grid.column(at: 0).width = 180
         grid.column(at: 0).xPlacement = .trailing
+        grid.column(at: 1).xPlacement = .leading
+        grid.yPlacement = .center
+        let section = NSStackView(views: [heading, grid])
+        section.orientation = .vertical
+        section.alignment = .leading
+        section.spacing = 12
+        stack.addArrangedSubview(section)
+        section.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    }
+    func wideGroup(_ title: String, content: NSView) {
+        let heading = NSTextField(labelWithString: title)
+        heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        let section = NSStackView(views: [heading, content])
+        section.orientation = .vertical
+        section.alignment = .leading
+        section.spacing = 10
+        stack.addArrangedSubview(section)
+        section.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        content.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
+    }
+}
+
+@MainActor public struct SettingsApplication {
+    public let name: String
+    public let icon: NSImage
+    public init(name: String, icon: NSImage) { self.name = name; self.icon = icon }
+    public static func fixtures(paths: [String]) throws -> [String: SettingsApplication] {
+        var applications: [String: SettingsApplication] = [:]
+        for path in paths {
+            guard let bundle = Bundle(path: path), let bundleID = bundle.bundleIdentifier,
+                  let iconName = bundle.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+                  let iconURL = bundle.url(forResource: (iconName as NSString).deletingPathExtension, withExtension: "icns"),
+                  let icon = NSImage(contentsOf: iconURL) else { continue }
+            let displayName = FileManager.default.displayName(atPath: path)
+            applications[bundleID] = SettingsApplication(name: displayName.hasSuffix(".app") ? String(displayName.dropLast(4)) : displayName, icon: icon)
+        }
+        return applications
+    }
+    static func installed(_ bundleID: String) -> SettingsApplication? {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID),
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let displayName = FileManager.default.displayName(atPath: url.path)
+        return SettingsApplication(name: displayName.hasSuffix(".app") ? String(displayName.dropLast(4)) : displayName,
+                                   icon: NSWorkspace.shared.icon(forFile: url.path))
+    }
+}
+
+@MainActor private final class ApplicationExclusions: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    private let read: () -> [String]
+    private let write: ([String]) -> Void
+    private let table = NSTableView()
+    private let removeButton = NSButton(title: "−", target: nil, action: nil)
+    private let applications: [String: SettingsApplication]
+    init(read: @escaping () -> [String], write: @escaping ([String]) -> Void, applications: [String: SettingsApplication]) {
+        self.read = read; self.write = write
+        self.applications = applications
+        super.init(frame: .zero)
         table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("bundle")))
         table.headerView = nil
-        table.dataSource = self
-        table.delegate = self
+        table.rowHeight = 22
+        table.dataSource = self; table.delegate = self
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
-        scroll.heightAnchor.constraint(equalToConstant: 170).isActive = true
-        let plus = NSButton(title: "+", target: self, action: #selector(addApplication))
-        let minus = NSButton(title: "−", target: self, action: #selector(removeApplication))
-        let buttons = NSStackView(views: [plus, minus])
-        let stack = NSStackView(views: [grid, NSTextField(labelWithString: "Исключённые приложения"), scroll, buttons])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 14
+        scroll.heightAnchor.constraint(equalToConstant: 88).isActive = true
+        let plus = NSButton(title: "+", target: self, action: #selector(addApplication(_:)))
+        removeButton.target = self; removeButton.action = #selector(removeApplication)
+        removeButton.isEnabled = false
+        plus.setAccessibilityLabel("Добавить программу в исключения")
+        removeButton.setAccessibilityLabel("Удалить программу из исключений")
+        let stack = NSStackView(views: [scroll, NSStackView(views: [plus, removeButton])])
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 22), stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22), stack.topAnchor.constraint(equalTo: topAnchor, constant: 22),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor),
             scroll.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
     }
-
     required init?(coder: NSCoder) { fatalError() }
-
-    private func numberControl(tag: Int, value: Int, min: Double, max: Double, increment: Double) -> NSView {
-        let field = NSTextField(string: String(value))
-        field.tag = tag
-        field.delegate = self
-        let formatter = NumberFormatter()
-        formatter.allowsFloats = false
-        formatter.minimum = NSNumber(value: min)
-        formatter.maximum = NSNumber(value: max)
-        field.formatter = formatter
-        field.widthAnchor.constraint(equalToConstant: 100).isActive = true
-        let stepper = NSStepper()
-        stepper.tag = tag
-        stepper.minValue = min
-        stepper.maxValue = max
-        stepper.increment = increment
-        stepper.integerValue = value
-        stepper.target = self
-        stepper.action = #selector(numberChanged(_:))
-        fields[tag] = field
-        steppers[tag] = stepper
-        return NSStackView(views: [field, stepper])
+    @objc private func addApplication(_ sender: NSButton) {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.prompt = "Добавить"
+        panel.beginSheetModal(for: window) { [weak self, weak panel] response in
+            guard response == .OK, let self, let url = panel?.url,
+                  let bundleID = Bundle(url: url)?.bundleIdentifier else { return }
+            guard !self.read().contains(bundleID) else { return }
+            self.write(self.read() + [bundleID])
+            self.reload()
+        }
     }
+    @objc private func removeApplication() {
+        var values = read()
+        guard values.indices.contains(table.selectedRow) else { return }
+        values.remove(at: table.selectedRow); write(values); reload()
+    }
+    func reload() {
+        table.reloadData()
+        removeButton.isEnabled = read().indices.contains(table.selectedRow)
+    }
+    func numberOfRows(in tableView: NSTableView) -> Int { read().count }
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        removeButton.isEnabled = read().indices.contains(table.selectedRow)
+    }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let bundleID = read()[row]
+        guard let application = applications[bundleID] ?? SettingsApplication.installed(bundleID) else {
+            let name = bundleID.split(separator: ".").last.map(String.init) ?? bundleID
+            let label = NSTextField(labelWithString: name)
+            label.textColor = .secondaryLabelColor
+            label.lineBreakMode = .byTruncatingMiddle
+            label.toolTip = bundleID
+            return label
+        }
+        let label = NSTextField(labelWithString: application.name)
+        label.lineBreakMode = .byTruncatingMiddle
+        let icon = NSImageView(image: application.icon)
+        icon.imageScaling = .scaleProportionallyDown
+        icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        icon.setAccessibilityElement(false)
+        let cell = NSStackView(views: [icon, label])
+        cell.spacing = 6
+        cell.alignment = .centerY
+        cell.toolTip = bundleID
+        return cell
+    }
+}
 
+@MainActor private final class GeneralSettingsView: SettingsForm {
+    private let settings: PultSettings
+    private let clear: () -> Void
+    private let login = NSButton(checkboxWithTitle: "Запускать при входе", target: nil, action: nil)
+    private let pause = NSButton(checkboxWithTitle: "Приостановить запись", target: nil, action: nil)
+    private let permissions = NSStackView()
+    init(settings: PultSettings, canClear: Bool, clear: @escaping () -> Void) {
+        self.settings = settings; self.clear = clear
+        super.init(height: 386)
+        login.target = self; login.action = #selector(toggleLogin)
+        pause.target = self; pause.action = #selector(togglePause)
+        let clearButton = NSButton(title: "Очистить историю…", target: self, action: #selector(clearHistory))
+        clearButton.isEnabled = canClear
+        group("Приложение", rows: [("", login), ("Запись буфера", pause)])
+        group("История", rows: [("Хранение", NSTextField(labelWithString: "на этом Mac, зашифровано")), ("", clearButton)])
+        permissions.orientation = .vertical; permissions.alignment = .leading; permissions.spacing = 10
+        wideGroup("Разрешения", content: permissions)
+        refresh()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func refresh() {
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        pause.state = settings.recordingPaused ? .on : .off
+        permissions.arrangedSubviews.forEach { permissions.removeArrangedSubview($0); $0.removeFromSuperview() }
+        let values = [("Запись экрана", CGPreflightScreenCaptureAccess(), "Privacy_ScreenCapture"),
+                      ("Мониторинг ввода", CGPreflightListenEventAccess(), "Privacy_ListenEvent"),
+                      ("Универсальный доступ", AXIsProcessTrusted(), "Privacy_Accessibility")]
+        let grid = NSGridView(views: values.map { title, granted, pane in
+            let label = NSTextField(labelWithString: title); label.alignment = .right
+            let state = NSTextField(labelWithString: granted ? "Выдано" : "Не выдано")
+            state.textColor = granted ? .secondaryLabelColor : .labelColor
+            let button = NSButton(title: "Открыть настройки macOS", target: self, action: #selector(openPermission(_:)))
+            button.identifier = NSUserInterfaceItemIdentifier(pane)
+            button.isHidden = granted
+            button.controlSize = .small
+            return [label, state, button]
+        })
+        grid.columnSpacing = 16; grid.rowSpacing = 12; grid.yPlacement = .center
+        grid.column(at: 0).width = 180; grid.column(at: 0).xPlacement = .trailing
+        permissions.addArrangedSubview(grid)
+    }
+    @objc private func togglePause() { settings.recordingPaused = pause.state == .on }
+    @objc private func clearHistory() { clear() }
+    @objc private func toggleLogin() {
+        do {
+            if login.state == .on { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+        } catch {
+            let alert = NSAlert(); alert.messageText = "Не удалось изменить запуск при входе."
+            if let window { alert.beginSheetModal(for: window) }
+        }
+        refresh()
+    }
+    @objc private func openPermission(_ sender: NSButton) {
+        guard let pane = sender.identifier?.rawValue,
+              let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + pane) else { return }
+        NSWorkspace.shared.open(url)
+    }
+}
+
+@MainActor private final class ClipboardSettingsView: SettingsForm, NSTextFieldDelegate {
+    private let settings: PultSettings
+    private var fields: [Int: NSTextField] = [:]
+    private var steppers: [Int: NSStepper] = [:]
+    init(settings: PultSettings, snippets: NSView, applications: [String: SettingsApplication]) {
+        self.settings = settings
+        super.init(height: 610)
+        let recorder = settingsRecorder(settings.clipboardHotkey) { settings.clipboardHotkey = $0; return settings.clipboardHotkey }
+        group("История буфера", rows: [
+            ("Сочетание", recorder),
+            ("Срок хранения", numberControl(tag: 0, value: settings.retentionDays, min: 1, max: 365, increment: 1, unit: "дней")),
+            ("Количество записей", numberControl(tag: 1, value: settings.maxItems, min: 100, max: 10000, increment: 100, unit: "записей")),
+            ("Размер записи", numberControl(tag: 2, value: settings.maxClipMegabytes, min: 1, max: 1024, increment: 1, unit: "МиБ")),
+            ("Размер истории", numberControl(tag: 3, value: settings.maxHistoryMegabytes, min: 1, max: 102400, increment: 1, unit: "МиБ"))
+        ])
+        wideGroup("Программы-исключения", content: ApplicationExclusions(read: { settings.excludedBundleIDs }, write: { settings.excludedBundleIDs = $0 }, applications: applications))
+        wideGroup("Шаблоны", content: snippets)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    private func numberControl(tag: Int, value: Int, min: Double, max: Double, increment: Double, unit: String) -> NSView {
+        let field = NSTextField(string: String(value)); field.tag = tag; field.delegate = self
+        let formatter = NumberFormatter(); formatter.allowsFloats = false
+        formatter.minimum = NSNumber(value: min); formatter.maximum = NSNumber(value: max)
+        field.formatter = formatter
+        field.widthAnchor.constraint(equalToConstant: 88).isActive = true
+        let stepper = NSStepper(); stepper.tag = tag; stepper.minValue = min; stepper.maxValue = max
+        stepper.increment = increment; stepper.integerValue = value
+        stepper.target = self; stepper.action = #selector(numberChanged(_:))
+        fields[tag] = field; steppers[tag] = stepper
+        return NSStackView(views: [field, stepper, NSTextField(labelWithString: unit)])
+    }
     @objc private func numberChanged(_ sender: NSStepper) { apply(tag: sender.tag, value: sender.integerValue) }
     func controlTextDidChange(_ notification: Notification) {
         guard let field = notification.object as? NSTextField, let value = Int(field.stringValue) else { return }
         apply(tag: field.tag, value: value)
     }
     private func apply(tag: Int, value: Int) {
-        guard let stepper = steppers[tag], Double(value) >= stepper.minValue, Double(value) <= stepper.maxValue else { return }
+        guard let stepper = steppers[tag], (stepper.minValue...stepper.maxValue).contains(Double(value)) else { return }
         switch tag {
         case 0: settings.retentionDays = value
         case 1: settings.maxItems = value
+        case 2: settings.maxClipMegabytes = value
         default: settings.maxHistoryMegabytes = value
         }
-        fields[tag]?.integerValue = value
-        stepper.integerValue = value
+        fields[tag]?.integerValue = value; stepper.integerValue = value
     }
+}
 
-    @objc private func addApplication(_ sender: NSButton) {
-        let menu = NSMenu()
-        for bundle in Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)).sorted() {
-            let item = NSMenuItem(title: bundle, action: #selector(selectApplication(_:)), keyEquivalent: "")
-            item.target = self
-            item.isEnabled = !settings.excludedBundleIDs.contains(bundle)
-            menu.addItem(item)
+@MainActor private final class ScreenshotSettingsView: SettingsForm {
+    private let settings: PultSettings
+    private let percent = NSTextField(labelWithString: "")
+    init(settings: PultSettings) {
+        self.settings = settings
+        super.init(height: 300)
+        let recorder = settingsRecorder(settings.screenshotHotkey) { settings.screenshotHotkey = $0; return settings.screenshotHotkey }
+        let folder = NSStackView(views: [NSTextField(labelWithString: "~/Screenshots"), NSButton(title: "Показать в Finder", target: self, action: #selector(showFolder))])
+        let slider = NSSlider(value: settings.screenshotDimLevel, minValue: 0, maxValue: 0.9, target: self, action: #selector(dimChanged(_:)))
+        slider.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        slider.setAccessibilityLabel("Затемнение экрана")
+        percent.stringValue = "\(Int((settings.screenshotDimLevel * 100).rounded())) %"
+        percent.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        percent.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        group("Снимок области", rows: [("Сочетание", recorder), ("Папка сохранения", folder)])
+        group("Редактор", rows: [("Затемнение экрана", NSStackView(views: [slider, percent])), ("Сохранить", settingsNote("⌃S — сохранить PNG и закрыть")), ("Скопировать", settingsNote("⌃C — скопировать и закрыть"))])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    @objc private func dimChanged(_ sender: NSSlider) {
+        settings.screenshotDimLevel = (sender.doubleValue * 100).rounded() / 100
+        percent.stringValue = "\(Int((settings.screenshotDimLevel * 100).rounded())) %"
+    }
+    @objc private func showFolder() {
+        guard let folder = try? ShotFiles.directory() else { return }
+        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder.path)
+    }
+}
+
+@MainActor private final class LayoutSettingsView: SettingsForm {
+    private let settings: PultSettings
+    private let automatic = NSButton(checkboxWithTitle: "Включено", target: nil, action: nil)
+    private let exclusions: ApplicationExclusions
+    private var observer: NSObjectProtocol?
+    init(settings: PultSettings, applications: [String: SettingsApplication]) {
+        self.settings = settings
+        exclusions = ApplicationExclusions(read: { settings.layoutExcludedBundleIDs }, write: { settings.layoutExcludedBundleIDs = $0 }, applications: applications)
+        super.init(height: 368)
+        automatic.state = settings.layoutAutoSwitch ? .on : .off
+        automatic.target = self; automatic.action = #selector(toggleAuto)
+        let recorder = settingsRecorder(settings.layoutCaseHotkey) { settings.layoutCaseHotkey = $0; return settings.layoutCaseHotkey }
+        group("Раскладка", rows: [("Автопереключение", automatic), ("Последнее слово / отмена", NSTextField(labelWithString: "⌥")), ("Сменить регистр", recorder)])
+        wideGroup("Программы-исключения", content: exclusions)
+        stack.addArrangedSubview(settingsNote("Исключения отключают автоматику; ручные сочетания работают."))
+        observer = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.automatic.state = self.settings.layoutAutoSwitch ? .on : .off
+                self.exclusions.reload()
+            }
         }
-        menu.autoenablesItems = false
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)
     }
-    @objc private func selectApplication(_ sender: NSMenuItem) {
-        if !settings.excludedBundleIDs.contains(sender.title) { settings.excludedBundleIDs.append(sender.title) }
-        table.reloadData()
+    required init?(coder: NSCoder) { fatalError() }
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
+    @objc private func toggleAuto() { settings.layoutAutoSwitch = automatic.state == .on }
+}
+
+@MainActor public final class SettingsView: NSView, NSToolbarDelegate {
+    public static let sections = [("general", "Общие", "gearshape"), ("clipboard", "Буфер", "doc.on.clipboard"), ("screenshots", "Снимки", "camera.viewfinder"), ("layout", "Раскладка", "keyboard")]
+    private let snippetSettings: SnippetSettingsView
+    private var pages: [String: SettingsForm] = [:]
+    private var selected = "general"
+    private lazy var toolbar: NSToolbar = {
+        let toolbar = NSToolbar(identifier: "Pult.Settings")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconAndLabel
+        toolbar.allowsUserCustomization = false
+        toolbar.selectedItemIdentifier = NSToolbarItem.Identifier(selected)
+        return toolbar
+    }()
+    private var activationObserver: NSObjectProtocol?
+    public init(settings: PultSettings, clipboard: ClipboardModule?, clearHistory: @escaping () -> Void = {}, applications: [String: SettingsApplication] = [:]) {
+        snippetSettings = SnippetSettingsView(clipboard: clipboard)
+        super.init(frame: NSRect(x: 0, y: 0, width: 620, height: 386))
+        pages = ["general": GeneralSettingsView(settings: settings, canClear: clipboard != nil, clear: clearHistory),
+                 "clipboard": ClipboardSettingsView(settings: settings, snippets: snippetSettings, applications: applications),
+                 "screenshots": ScreenshotSettingsView(settings: settings), "layout": LayoutSettingsView(settings: settings, applications: applications)]
+        selectSection("general")
     }
-    @objc private func removeApplication() {
-        guard settings.excludedBundleIDs.indices.contains(table.selectedRow) else { return }
-        settings.excludedBundleIDs.remove(at: table.selectedRow)
-        table.reloadData()
+    public required init?(coder: NSCoder) { fatalError() }
+    deinit { if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) } }
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        window.toolbar = toolbar
+        window.toolbarStyle = .preference
+        if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
+        activationObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { (self?.pages["general"] as? GeneralSettingsView)?.refresh() }
+        }
+        selectSection(selected)
     }
-    func numberOfRows(in tableView: NSTableView) -> Int { settings.excludedBundleIDs.count }
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        NSTextField(labelWithString: settings.excludedBundleIDs[row])
+    public func selectSection(_ id: String) {
+        guard let page = pages[id] else { return }
+        window?.makeFirstResponder(nil)
+        subviews.forEach { $0.removeFromSuperview() }
+        selected = id
+        toolbar.selectedItemIdentifier = NSToolbarItem.Identifier(id)
+        page.frame.origin = .zero
+        addSubview(page)
+        (page as? GeneralSettingsView)?.refresh()
+        page.layoutSubtreeIfNeeded()
+        page.setFrameSize(NSSize(width: 620, height: page.stack.fittingSize.height + 40))
+        if let window {
+            let top = window.frame.maxY
+            window.setContentSize(page.frame.size)
+            window.setFrameOrigin(NSPoint(x: window.frame.minX, y: top - window.frame.height))
+            window.title = Self.sections.first { $0.0 == id }?.1 ?? "Настройки Пульта"
+        }
+        frame.size = page.frame.size
     }
+    public func createSnippet(_ draft: SnippetDraft) {
+        selectSection("clipboard")
+        snippetSettings.createSnippet(draft)
+    }
+    public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { Self.sections.map { NSToolbarItem.Identifier($0.0) } }
+    public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarAllowedItemIdentifiers(toolbar) }
+    public func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarAllowedItemIdentifiers(toolbar) }
+    public func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard let section = Self.sections.first(where: { $0.0 == id.rawValue }) else { return nil }
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.label = section.1
+        item.image = NSImage(systemSymbolName: section.2, accessibilityDescription: section.1)
+        item.target = self; item.action = #selector(selectToolbarItem(_:))
+        return item
+    }
+    @objc private func selectToolbarItem(_ sender: NSToolbarItem) { selectSection(sender.itemIdentifier.rawValue) }
 }
 
 @MainActor private final class RecorderButton: NSButton {
@@ -168,40 +479,6 @@ import Carbon.HIToolbox
     }
 }
 
-@MainActor final class SettingsView: NSView {
-    let tabs = NSTabView()
-    private let snippetSettings: SnippetSettingsView
-
-    init(settings: PultSettings, clipboard: ClipboardModule?) {
-        snippetSettings = SnippetSettingsView(clipboard: clipboard)
-        super.init(frame: NSRect(x: 0, y: 0, width: 640, height: 620))
-        let general = NSTabViewItem(identifier: "general")
-        general.label = "Общие"
-        general.view = GeneralSettingsView(settings: settings)
-        let snippets = NSTabViewItem(identifier: "snippets")
-        snippets.label = "Шаблоны"
-        snippets.view = snippetSettings
-        tabs.addTabViewItem(general)
-        tabs.addTabViewItem(snippets)
-        let screenshots = NSTabViewItem(identifier: "screenshots")
-        screenshots.label = "Снимки"
-        screenshots.view = ScreenshotSettingsView(settings: settings)
-        tabs.addTabViewItem(screenshots)
-        let layout = NSTabViewItem(identifier: "layout")
-        layout.label = "Раскладка"
-        layout.view = LayoutSettingsView(settings: settings)
-        tabs.addTabViewItem(layout)
-        tabs.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(tabs)
-        NSLayoutConstraint.activate([tabs.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), tabs.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12), tabs.topAnchor.constraint(equalTo: topAnchor, constant: 12), tabs.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12)])
-    }
-    func createSnippet(_ draft: SnippetDraft) {
-        tabs.selectTabViewItem(withIdentifier: "snippets")
-        snippetSettings.createSnippet(draft)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-}
-
 @MainActor private final class SnippetSettingsView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let clipboard: ClipboardModule?
     private let table = NSTableView()
@@ -216,6 +493,7 @@ import Carbon.HIToolbox
     private var hiddenText: String?
     private let revealButton = NSButton(title: "Показать", target: nil, action: nil)
     private var observer: NSObjectProtocol?
+    private var editorPanel: NSPanel?
 
     init(clipboard: ClipboardModule?) {
         self.clipboard = clipboard
@@ -229,10 +507,13 @@ import Carbon.HIToolbox
         list.hasVerticalScroller = true
         list.borderType = .bezelBorder
         list.documentView = table
-        list.heightAnchor.constraint(equalToConstant: 130).isActive = true
-        let add = NSButton(title: "+", target: self, action: #selector(newSnippet))
-        let remove = NSButton(title: "−", target: self, action: #selector(deleteSnippet))
-        let buttons = NSStackView(views: [add, remove])
+        list.heightAnchor.constraint(equalToConstant: 84).isActive = true
+        let add = NSButton(title: "Создать…", target: self, action: #selector(newSnippet))
+        let edit = NSButton(title: "Изменить…", target: self, action: #selector(editSnippet))
+        let remove = NSButton(title: "Удалить", target: self, action: #selector(deleteSnippet))
+        table.target = self
+        table.doubleAction = #selector(editSnippet)
+        let buttons = NSStackView(views: [add, edit, remove])
         titleField.placeholderString = "Название"
         let textScroll = NSScrollView()
         textScroll.documentView = textView
@@ -262,15 +543,38 @@ import Carbon.HIToolbox
         revealButton.target = self
         revealButton.action = #selector(revealText)
         revealButton.isHidden = true
-        let stack = NSStackView(views: [list, buttons, titleField, textScroll, revealButton, hotkeys, saveButton, errorLabel])
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 580, height: 390), styleMask: [.titled], backing: .buffered, defer: false)
+        panel.title = "Шаблон"
+        panel.isReleasedWhenClosed = false
+        let editor = NSStackView(views: [titleField, textScroll, revealButton, hotkeys, errorLabel,
+            NSStackView(views: [NSButton(title: "Отмена", target: self, action: #selector(cancelEditor)), saveButton])])
+        editor.orientation = .vertical
+        editor.alignment = .leading
+        editor.spacing = 12
+        editor.translatesAutoresizingMaskIntoConstraints = false
+        panel.contentView?.addSubview(editor)
+        if let content = panel.contentView {
+            NSLayoutConstraint.activate([
+                editor.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+                editor.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+                editor.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
+                titleField.widthAnchor.constraint(equalTo: editor.widthAnchor),
+                textScroll.widthAnchor.constraint(equalTo: editor.widthAnchor),
+                errorLabel.widthAnchor.constraint(equalTo: editor.widthAnchor)
+            ])
+        }
+        saveButton.keyEquivalent = "\r"
+        editorPanel = panel
+        let stack = NSStackView(views: [list, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 10
+        stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12), stack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            list.widthAnchor.constraint(equalTo: stack.widthAnchor), titleField.widthAnchor.constraint(equalTo: stack.widthAnchor), textScroll.widthAnchor.constraint(equalTo: stack.widthAnchor), errorLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            list.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
         if let clipboard {
             observer = NotificationCenter.default.addObserver(forName: .pultSnippetsDidChange, object: clipboard, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.reload() } }
@@ -280,6 +584,7 @@ import Carbon.HIToolbox
         saveButton.isEnabled = clipboard != nil
         add.isEnabled = clipboard != nil
         remove.isEnabled = clipboard != nil
+        edit.isEnabled = clipboard != nil
         recorder.isEnabled = clipboard != nil
         if clipboard == nil { errorLabel.stringValue = "Шаблоны недоступны: история не открыта." }
     }
@@ -289,11 +594,18 @@ import Carbon.HIToolbox
     private func reload() {
         reloading = true
         defer { reloading = false }
+        let previousRow = table.selectedRow
         rows = clipboard?.model.snippets ?? []
         table.reloadData()
         if let id = editingID, let index = rows.firstIndex(where: { $0.id == id }) {
             table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
             errorLabel.stringValue = clipboard?.snippetHotkeyErrors[id] ?? ""
+        } else if previousRow >= 0, !rows.isEmpty {
+            let index = min(previousRow, rows.count - 1)
+            table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+            editingID = rows[index].id
+        } else {
+            editingID = nil
         }
     }
     @objc private func newSnippet() {
@@ -304,9 +616,23 @@ import Carbon.HIToolbox
         setEditorText("")
         recorder.combo = nil
         errorLabel.stringValue = ""
-        window?.makeFirstResponder(titleField)
+        showEditor()
     }
-    func createSnippet(_ draft: SnippetDraft) {
+    private func showEditor() {
+        guard let window, let editorPanel, editorPanel.sheetParent == nil else { return }
+        window.beginSheet(editorPanel)
+        editorPanel.makeFirstResponder(titleField)
+    }
+    @objc private func cancelEditor() {
+        guard saveButton.isEnabled, let editorPanel else { return }
+        editorPanel.sheetParent?.endSheet(editorPanel)
+    }
+    @objc private func editSnippet() {
+        guard saveButton.isEnabled, rows.indices.contains(table.selectedRow) else { return }
+        loadSelection()
+        showEditor()
+    }
+    public func createSnippet(_ draft: SnippetDraft) {
         guard saveButton.isEnabled else { return }
         newSnippet()
         titleField.stringValue = draft.title
@@ -328,14 +654,15 @@ import Carbon.HIToolbox
     @objc private func clearHotkey() { recorder.combo = nil; errorLabel.stringValue = "" }
     @objc private func deleteSnippet() {
         guard saveButton.isEnabled else { return }
-        guard let id = editingID else { return }
-        clipboard?.deleteSnippet(id: id)
-        newSnippet()
+        guard rows.indices.contains(table.selectedRow) else { return }
+        clipboard?.deleteSnippet(id: rows[table.selectedRow].id)
+        editingID = nil
+        reload()
     }
     @objc private func saveSnippet() {
         guard let clipboard else { return }
         let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { errorLabel.stringValue = "Укажите название сниппета."; return }
+        guard !title.isEmpty else { errorLabel.stringValue = "Укажите название шаблона."; return }
         saveButton.isEnabled = false
         titleField.isEnabled = false
         textView.isEditable = false
@@ -351,6 +678,7 @@ import Carbon.HIToolbox
             if error == nil {
                 if self.editingID == nil { self.editingID = clipboard.model.snippets.first(where: { !previousIDs.contains($0.id) })?.id }
                 self.reload()
+                self.cancelEditor()
             }
         }
     }
@@ -361,7 +689,8 @@ import Carbon.HIToolbox
         if clipboard?.snippetHotkeyErrors[snippet.id] != nil { label.textColor = .systemRed }
         return label
     }
-    func tableViewSelectionDidChange(_ notification: Notification) {
+    func tableViewSelectionDidChange(_ notification: Notification) { loadSelection() }
+    private func loadSelection() {
         guard !reloading, saveButton.isEnabled, rows.indices.contains(table.selectedRow) else { return }
         let snippet = rows[table.selectedRow]
         editingID = snippet.id
@@ -370,89 +699,4 @@ import Carbon.HIToolbox
         recorder.combo = snippet.hotkey
         errorLabel.stringValue = clipboard?.snippetHotkeyErrors[snippet.id] ?? ""
     }
-}
-
-@MainActor private final class ScreenshotSettingsView: NSView {
-    init(settings: PultSettings) {
-        super.init(frame: NSRect(x: 0, y: 0, width: 560, height: 460))
-        let recorder = RecorderButton()
-        recorder.combo = settings.screenshotHotkey
-        recorder.onRecorded = { [weak recorder] combo in settings.screenshotHotkey = combo; if settings.screenshotHotkey != combo { NSSound.beep() }; recorder?.combo = settings.screenshotHotkey }
-        recorder.bezelStyle = .rounded
-        recorder.target = recorder
-        recorder.action = #selector(RecorderButton.beginRecording)
-        let grid = NSGridView(views: [[NSTextField(labelWithString: "Снимок области"), recorder]])
-        grid.frame = NSRect(x: 22, y: 380, width: 490, height: 40)
-        addSubview(grid)
-        let help = NSTextField(wrappingLabelWithString: "Выделите область и добавьте пометки. Готово, Esc, ↩ или щелчок вне области копируют PNG. ⌃S сохраняет в ~/Screenshots и копирует. Требуется разрешение «Запись экрана». При установке выключите системное ⇧⌘6.")
-        help.frame = NSRect(x: 22, y: 260, width: 510, height: 100)
-        addSubview(help)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-@MainActor private final class LayoutSettingsView: NSView, NSTableViewDataSource, NSTableViewDelegate {
-    private let settings: PultSettings
-    private let table = NSTableView()
-    private let automatic = NSButton(checkboxWithTitle: "Автопереключение раскладки", target: nil, action: nil)
-    private var observer: NSObjectProtocol?
-    init(settings: PultSettings) {
-        self.settings = settings
-        super.init(frame: .zero)
-        automatic.state = settings.layoutAutoSwitch ? .on : .off
-        automatic.target = self
-        automatic.action = #selector(toggleAuto)
-        let recorder = RecorderButton()
-        recorder.combo = settings.layoutCaseHotkey
-        recorder.bezelStyle = .rounded
-        recorder.target = recorder
-        recorder.action = #selector(RecorderButton.beginRecording)
-        recorder.onRecorded = { [weak recorder] combo in settings.layoutCaseHotkey = combo; if settings.layoutCaseHotkey != combo { NSSound.beep() }; recorder?.combo = settings.layoutCaseHotkey }
-        let shortcuts = NSGridView(views: [
-            [NSTextField(labelWithString: "Отмена / конвертация слова или выделения"), NSTextField(labelWithString: "⌥")],
-            [NSTextField(labelWithString: "Сменить регистр выделенного"), recorder]
-        ])
-        table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("layout.bundle")))
-        table.headerView = nil
-        table.delegate = self
-        table.dataSource = self
-        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        let scroll = NSScrollView()
-        scroll.documentView = table
-        scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
-        scroll.heightAnchor.constraint(equalToConstant: 180).isActive = true
-        let buttons = NSStackView(views: [NSButton(title: "+", target: self, action: #selector(addApp(_:))), NSButton(title: "−", target: self, action: #selector(removeApp))])
-        let stack = NSStackView(views: [automatic, shortcuts, NSTextField(labelWithString: "Без автоматики (ручные сочетания работают)"), scroll, buttons])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 16
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20), stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20), stack.topAnchor.constraint(equalTo: topAnchor, constant: 20), scroll.widthAnchor.constraint(equalTo: stack.widthAnchor)])
-        observer = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { guard let self else { return }; self.automatic.state = self.settings.layoutAutoSwitch ? .on : .off; self.table.reloadData() }
-        }
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
-    @objc private func toggleAuto() { settings.layoutAutoSwitch = automatic.state == .on }
-    @objc private func addApp(_ sender: NSButton) {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        for bundle in Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)).sorted() {
-            let item = NSMenuItem(title: bundle, action: #selector(selectApp(_:)), keyEquivalent: "")
-            item.target = self
-            item.isEnabled = !settings.layoutExcludedBundleIDs.contains(bundle)
-            menu.addItem(item)
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)
-    }
-    @objc private func selectApp(_ sender: NSMenuItem) { settings.layoutExcludedBundleIDs.append(sender.title) }
-    @objc private func removeApp() {
-        guard settings.layoutExcludedBundleIDs.indices.contains(table.selectedRow) else { return }
-        settings.layoutExcludedBundleIDs.remove(at: table.selectedRow)
-    }
-    func numberOfRows(in tableView: NSTableView) -> Int { settings.layoutExcludedBundleIDs.count }
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? { NSTextField(labelWithString: settings.layoutExcludedBundleIDs[row]) }
 }

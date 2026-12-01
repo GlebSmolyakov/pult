@@ -61,6 +61,7 @@ private func shotPixel(_ rep: NSBitmapImageRep, x: Int, y: Int) -> [UInt8] {
         expectEqual(ShotGeometry.move(start, delta: CGPoint(x: 999, y: -999), bounds: bounds, scale: scale), CGRect(x: 30, y: 0, width: 20, height: 15))
     }
     let original = try shotFixture()
+    try screenshotWorkflowChecks(image: original)
     let before = try ShotRenderer.bitmap(original)
     let privacy = CGRect(x: 20, y: 12, width: 43, height: 35)
     let sanitized = try ShotRenderer.pixelated(original, regions: [privacy], blockSize: 18)
@@ -141,7 +142,7 @@ private func shotPixel(_ rep: NSBitmapImageRep, x: Int, y: Int) -> [UInt8] {
         return Data([1, 2, 3])
     }, copy: { data in
         copyCalls += 1; expectEqual(data, Data([1, 2, 3])); return copySucceeds
-    })
+    }, changeCount: { copyCalls }, contains: { _ in true })
     session.onHide = { hidden += 1 }
     session.onClose = { closed.append($0) }
     session.onFailure = { errors.append($0) }

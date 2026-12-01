@@ -1,4 +1,5 @@
 import AppKit
+import PultSettingsUI
 import ClipboardModule
 import PultCore
 import CryptoKit
@@ -14,6 +15,7 @@ private final class FrameDefaults: UserDefaults {
         values.merge(registrationDictionary) { current, _ in current }
     }
     override func integer(forKey defaultName: String) -> Int { values[defaultName] as? Int ?? 0 }
+    override func double(forKey defaultName: String) -> Double { values[defaultName] as? Double ?? 0 }
     override func bool(forKey defaultName: String) -> Bool { values[defaultName] as? Bool ?? false }
     override func data(forKey defaultName: String) -> Data? { values[defaultName] as? Data }
     override func stringArray(forKey defaultName: String) -> [String]? { values[defaultName] as? [String] }
@@ -245,15 +247,19 @@ private final class FrameDefaults: UserDefaults {
         model.records = records
         rendering.search("несуществующий-запрос-947")
         _ = try capture("08-notfound")
-        let settingsWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 620), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        let settingsWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 620, height: 386), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         settingsWindow.isReleasedWhenClosed = false
         settingsWindow.title = "Настройки Пульта"
         settingsWindow.appearance = appearance
-        let settingsView = SettingsView(settings: settings, clipboard: clipboard)
+        let applicationFixtures = ["com.apple.Safari", "com.apple.mail", "com.apple.Terminal"]
+        settings.excludedBundleIDs = applicationFixtures
+        settings.layoutExcludedBundleIDs = applicationFixtures
+        let applications = try SettingsApplication.fixtures(paths: ["/Applications/Safari.app", "/System/Applications/Mail.app", "/System/Applications/Utilities/Terminal.app"])
+        let settingsView = SettingsView(settings: settings, clipboard: clipboard, applications: applications)
         settingsWindow.contentView = settingsView
-        for tab in settingsView.tabs.tabViewItems {
-            settingsView.tabs.selectTabViewItem(tab)
-            _ = try capture("09-settings-" + (tab.identifier as? String ?? tab.label), view: settingsView.superview ?? settingsView)
+        for section in SettingsView.sections {
+            settingsView.selectSection(section.0)
+            _ = try capture("09-settings-" + section.0, view: settingsWindow.contentView?.superview ?? settingsView)
         }
         rendering.search("")
         rendering.select(ids: [model.filtered[0].id])

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public struct ShotExportAttempt {
     public let data: Data?
@@ -37,8 +38,14 @@ public enum ShotActivationKind: String, Sendable {
     private var activationAttempts = 0
     private var stableSince: TimeInterval?
     private var hasSelection = false
+    private var copiedDigest: SHA256.Digest?
+    private var copiedChangeCount: Int?
+    private var historyDigest: SHA256.Digest?
     private let prepare: () throws -> Data
     private let copy: (Data) -> Bool
+    private let changeCount: () -> Int
+    private let contains: (Data) -> Bool
+    private let captureHistory: (Data, Int) -> Bool
     public var onReactivate: ((UUID) -> Void)?
     public var onReactivated: (() -> Void)?
     public var onCheckStability: ((UUID, TimeInterval) -> Void)?
@@ -47,8 +54,9 @@ public enum ShotActivationKind: String, Sendable {
     public var onHide: (() -> Void)?
     public var onClose: ((Bool) -> Void)?
     public var onFailure: ((String) -> Void)?
-    public init(prepare: @escaping () throws -> Data, copy: @escaping (Data) -> Bool) {
+    public init(prepare: @escaping () throws -> Data, copy: @escaping (Data) -> Bool, changeCount: @escaping () -> Int, contains: @escaping (Data) -> Bool, captureHistory: @escaping (Data, Int) -> Bool = { _, _ in true }) {
         self.prepare = prepare; self.copy = copy
+        self.changeCount = changeCount; self.contains = contains; self.captureHistory = captureHistory
     }
     public func startCapture() -> UUID {
         let id = UUID(); captureID = id; return id
@@ -63,9 +71,32 @@ public enum ShotActivationKind: String, Sendable {
     }
     public func begin() {
         isOpen = true; isSuspended = false; hasSelection = false
+        copiedDigest = nil; copiedChangeCount = nil; historyDigest = nil
         resetActivation()
     }
     public func selected() { hasSelection = true }
+    @discardableResult public func copySelection() -> ShotExportAttempt? {
+        guard isOpen, hasSelection else { return nil }
+        let attempt: ShotExportAttempt
+        do {
+            let data = try prepare()
+            let digest = SHA256.hash(data: data)
+            let ownsClipboard = copiedDigest == digest && copiedChangeCount == changeCount()
+            let written = ownsClipboard || copy(data)
+            let count = changeCount()
+            let copied = written && contains(data) && changeCount() == count
+            if copied {
+                copiedDigest = digest
+                copiedChangeCount = count
+                if !ownsClipboard || historyDigest != digest {
+                    if captureHistory(data, count) { historyDigest = digest }
+                }
+            }
+            attempt = ShotExportAttempt(data: data, copied: copied)
+        } catch { attempt = ShotExportAttempt(data: nil, copied: false) }
+        if !attempt.copied { onFailure?(ShotExportAttempt.copyError) }
+        return attempt
+    }
     public func resume() -> Bool {
         guard isOpen, isSuspended else { return false }
         isSuspended = false; resetActivation(); return true
@@ -115,13 +146,8 @@ public enum ShotActivationKind: String, Sendable {
         guard isOpen else { return nil }
         onFinish?(reason)
         guard hasSelection else { close(restoreApplication); return nil }
-        let attempt: ShotExportAttempt
-        do {
-            let data = try prepare()
-            attempt = ShotExportAttempt(data: data, copied: copy(data))
-        } catch { attempt = ShotExportAttempt(data: nil, copied: false) }
+        guard let attempt = copySelection() else { return nil }
         if attempt.copied { close(restoreApplication) }
-        else { onFailure?(ShotExportAttempt.copyError) }
         return attempt
     }
     private func close(_ restoreApplication: Bool) {

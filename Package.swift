@@ -16,8 +16,9 @@ let package = Package(
         .target(name: "ScreenshotModule", dependencies: ["PultCore"]),
         .target(name: "LayoutModule", dependencies: ["PultCore"]),
         .target(name: "ClipboardModule", dependencies: ["PultCore"], linkerSettings: [.linkedLibrary("sqlite3")]),
-        .executableTarget(name: "Pult", dependencies: ["PultCore", "ClipboardModule", "ScreenshotModule", "LayoutModule"]),
-        .executableTarget(name: "PultChecks", dependencies: ["ClipboardModule", "PultCore", "ScreenshotModule", "LayoutModule"])
+        .target(name: "PultSettingsUI", dependencies: ["PultCore", "ClipboardModule", "ScreenshotModule"], path: "Sources/Pult", exclude: ["AppDelegate.swift", "FrameRendering.swift", "main.swift"], sources: ["SettingsView.swift"]),
+        .executableTarget(name: "Pult", dependencies: ["PultCore", "ClipboardModule", "ScreenshotModule", "LayoutModule", "PultSettingsUI"], exclude: ["SettingsView.swift"]),
+        .executableTarget(name: "PultChecks", dependencies: ["ClipboardModule", "PultCore", "ScreenshotModule", "LayoutModule", "PultSettingsUI"])
     ],
     swiftLanguageModes: [.v5]
 )

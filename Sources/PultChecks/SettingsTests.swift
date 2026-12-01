@@ -29,6 +29,28 @@ func settingsDefaultsAndNotification() throws {
     settings.recordingPaused = true
     check(settings.recordingPaused)
     check(notifications.value == 2)
+    check(settings.screenshotDimLevel == 0.7)
+    settings.screenshotDimLevel = 0.83
+    check(PultSettings(defaults: defaults).screenshotDimLevel == 0.83)
+    check(notifications.value == 3)
+    for (input, expected) in [(1.0, 0.9), (-1.0, 0.0), (Double.nan, 0.7), (Double.infinity, 0.7)] {
+        settings.screenshotDimLevel = input
+        check(PultSettings(defaults: defaults).screenshotDimLevel == expected)
+        defaults.set(input, forKey: "screenshotDimLevel")
+        check(settings.screenshotDimLevel == expected)
+    }
+    settings.retentionDays = 90
+    settings.maxItems = 3100
+    settings.maxClipMegabytes = 64
+    settings.maxHistoryMegabytes = 2048
+    settings.excludedBundleIDs = ["test.clip", "test.clip"]
+    settings.layoutAutoSwitch = false
+    settings.layoutExcludedBundleIDs = ["test.layout"]
+    let restored = PultSettings(defaults: defaults)
+    check(restored.retentionDays == 90 && restored.maxItems == 3100)
+    check(restored.maxClipMegabytes == 64 && restored.maxHistoryMegabytes == 2048)
+    check(restored.excludedBundleIDs == ["test.clip"] && restored.recordingPaused)
+    check(!restored.layoutAutoSwitch && restored.layoutExcludedBundleIDs == ["test.layout"])
 }
 
 private final class NotificationCount: @unchecked Sendable {

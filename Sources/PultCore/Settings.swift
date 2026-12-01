@@ -22,7 +22,8 @@ public final class PultSettings: ObservableObject {
             "excludedBundleIDs": ["com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "org.keepassxc.keepassxc", "com.apple.keychainaccess", "com.apple.Passwords"],
             "layoutAutoSwitch": true,
             "layoutExcludedBundleIDs": ["com.apple.Terminal", "com.googlecode.iterm2", "com.jetbrains.PhpStorm", "com.microsoft.VSCode", "com.jetbrains.intellij.ce"],
-            "recordingPaused": false
+            "recordingPaused": false,
+            "screenshotDimLevel": 0.7
         ])
     }
 
@@ -48,6 +49,15 @@ public final class PultSettings: ObservableObject {
     public func hotkeyOwner(of combo: KeyCombo, excluding key: String) -> String? {
         let owners: [(String, String, KeyCombo)] = [("clipboardHotkey", "Окно истории", clipboardHotkey), ("screenshotHotkey", "Снимок области", screenshotHotkey), ("layoutCaseHotkey", "Смена регистра", layoutCaseHotkey)]
         return owners.first { $0.0 != key && $0.2 == combo }?.1
+    }
+
+    public static func boundedScreenshotDimLevel(_ value: Double) -> Double {
+        value.isFinite ? min(0.9, max(0, value)) : 0.7
+    }
+
+    public var screenshotDimLevel: Double {
+        get { Self.boundedScreenshotDimLevel(defaults.double(forKey: "screenshotDimLevel")) }
+        set { set(Self.boundedScreenshotDimLevel(newValue), key: "screenshotDimLevel") }
     }
 
     public var screenshotHotkey: KeyCombo {

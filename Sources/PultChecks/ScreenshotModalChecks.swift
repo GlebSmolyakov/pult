@@ -10,7 +10,7 @@ import ScreenshotModule
         return Data([7])
     }, copy: { data in
         expectEqual(data, Data([7])); copies += 1; return copySucceeds
-    })
+    }, changeCount: { copies }, contains: { _ in true })
     session.onReactivate = { attempts.append($0); sessionHiddenBeforeCopy = false }
     session.onReactivated = { recovered += 1 }
     session.onFinish = { reasons.append($0) }

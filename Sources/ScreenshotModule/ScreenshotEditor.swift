@@ -1,5 +1,6 @@
 import AppKit
 import os
+import PultCore
 
 private let shotEditorLog = Logger(subsystem: "local.pult", category: "screenshot")
 
@@ -15,6 +16,9 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
 @MainActor public final class ShotEditorView: NSView, NSTextFieldDelegate {
     public let source: CGImage
     public let scale: CGFloat
+    public var dimLevel: Double {
+        didSet { needsDisplay = true }
+    }
     public private(set) var history: ShotHistory
     public var onFinish: ((ShotFinishReason) -> Void)?
     public var onSelected: (() -> Void)?
@@ -47,8 +51,8 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
         if let draft { state.annotations.append(draft) }
         return state
     }
-    public init(image: CGImage, size: CGSize, scale: CGFloat, state: ShotState = ShotState()) {
-        source = image; self.scale = scale; history = ShotHistory(state)
+    public init(image: CGImage, size: CGSize, scale: CGFloat, state: ShotState = ShotState(), dimLevel: Double = 0.7) {
+        source = image; self.scale = scale; self.dimLevel = dimLevel; history = ShotHistory(state)
         super.init(frame: CGRect(origin: .zero, size: size))
         buildToolbar()
         refresh()
@@ -63,7 +67,7 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
         NSGraphicsContext.saveGraphicsState()
         let dim = NSBezierPath(rect: bounds)
         if !r.isEmpty { dim.appendRect(r); dim.windingRule = .evenOdd }
-        if savedMessage == nil { NSColor.black.withAlphaComponent(0.42).setFill(); dim.fill() }
+        if savedMessage == nil { NSColor.black.withAlphaComponent(PultSettings.boundedScreenshotDimLevel(dimLevel)).setFill(); dim.fill() }
         if !r.isEmpty {
             NSBezierPath(rect: r).addClip()
             ShotRenderer.drawAnnotations(state.annotations)
@@ -134,6 +138,12 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
         widths.toolTip = "Толщина штриха"; toolbar.addSubview(widths)
         _ = button("Сохранить ⌃S", symbol: nil, action: #selector(saveAction), frame: CGRect(x: 415, y: 51, width: 135, height: 32))
         _ = button("Готово", symbol: nil, action: #selector(doneAction), frame: CGRect(x: 415, y: 10, width: 135, height: 30))
+        let copyHint = NSTextField(labelWithString: "⌃C — скопировать и закрыть")
+        copyHint.font = .systemFont(ofSize: 11)
+        copyHint.textColor = .secondaryLabelColor
+        copyHint.alignment = .right
+        copyHint.frame = CGRect(x: 290, y: 91, width: 260, height: 18)
+        toolbar.addSubview(copyHint)
     }
     private func updateButtons() {
         for b in toolButtons { b.state = b.tag == tool.rawValue ? .on : .off }
@@ -145,7 +155,7 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
         undoButton?.isEnabled = history.canUndo; redoButton?.isEnabled = history.canRedo
     }
     private func positionToolbar() {
-        let r = state.selection, size = CGSize(width: 560, height: 94)
+        let r = state.selection, size = CGSize(width: 560, height: 118)
         let x = min(bounds.maxX - size.width - 8, max(8, r.midX - size.width / 2))
         var y = r.minY - size.height - 14
         if y < 8 { y = r.maxY + 40 }
@@ -170,6 +180,10 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
     private func finish(reason: ShotFinishReason) { commitText(); onFinish?(reason) }
     func handleKey(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if event.keyCode == 8, flags == .control || flags == .command {
+            if isEditing || otherScreenEditing { finish(save: false) }
+            return true
+        }
         if event.keyCode == 1, flags == .control { finish(save: true); return true }
         if event.keyCode == 6, flags == .command { undoAction(); return true }
         if event.keyCode == 6, flags == [.command, .shift] { redoAction(); return true }

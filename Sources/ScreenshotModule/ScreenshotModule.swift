@@ -32,7 +32,10 @@ import os
         }, copy: { data in
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
-            return pasteboard.writeObjects([ShotRenderer.pasteboardItem(png: data)])
+            let copied = pasteboard.writeObjects([ShotRenderer.pasteboardItem(png: data)])
+            return copied
+        }, changeCount: { NSPasteboard.general.changeCount }, contains: { NSPasteboard.general.data(forType: .png) == $0 }, captureHistory: { [weak self] png, count in
+            ClipboardHistoryHook.shared.captureScreenshot(sourceBundleID: self?.previousApplication?.bundleIdentifier, changeCount: count, png: png)
         })
         session.onReactivate = { [weak self] id in
             guard let self else { return }
@@ -128,8 +131,14 @@ import os
             }
         }
         settingsObserver = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] note in
-            guard note.userInfo?["key"] as? String == "screenshotHotkey" else { return }
-            MainActor.assumeIsolated { self?.refreshHotkey() }
+            let key = note.userInfo?["key"] as? String
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if key == "screenshotHotkey" { self.refreshHotkey() }
+                if key == "screenshotDimLevel" {
+                    self.windows.forEach { ($0.contentView as? ShotEditorView)?.dimLevel = self.settings.screenshotDimLevel }
+                }
+            }
         }
         recordingObserver = NotificationCenter.default.addObserver(forName: .pultHotkeyRecordingChanged, object: nil, queue: .main) { [weak self] note in
             let value = note.userInfo?["recording"] as? Bool ?? false
@@ -254,11 +263,12 @@ import os
             window.backgroundColor = .black; window.isOpaque = true; window.hasShadow = false
             window.hidesOnDeactivate = false
             window.acceptsMouseMovedEvents = true
-            let view = ShotEditorView(image: image, size: screen.frame.size, scale: CGFloat(image.width) / screen.frame.width)
+            let view = ShotEditorView(image: image, size: screen.frame.size, scale: CGFloat(image.width) / screen.frame.width, dimLevel: settings.screenshotDimLevel)
             view.onSelected = { [weak self, weak view] in
                 guard let self, let view else { return }
                 self.activeEditor = view
                 self.session.selected()
+                self.session.copySelection()
                 self.log("selection made")
                 for w in self.windows { (w.contentView as? ShotEditorView)?.otherScreenEditing = w.contentView !== view }
             }
