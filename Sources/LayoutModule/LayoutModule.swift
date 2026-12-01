@@ -350,17 +350,22 @@ public final class LayoutModule {
         lock.lock()
         guard let job = correction, job.id == id else { lock.unlock(); return }
         lock.unlock()
+        var answers: [LayoutLanguage: Bool] = [:]
         let should = job.candidate.shouldConvert { [self] text, language in
-            dictionaryCache.known(text, language: language) {
+            let known = dictionaryCache.known(text, language: language) {
                 guard let dictionary = dictionaries[language] else { return false }
                 return NSSpellChecker.shared.checkSpelling(of: text, startingAt: 0, language: dictionary, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
             }
+            answers[language] = known
+            return known
         }
         lock.lock(); defer { lock.unlock() }
         guard let active = correction, active.id == id else { return }
         guard active.token == generation, active.pid != nil, LayoutFrontmost.authorize(active.pid), !IsSecureEventInputEnabled(), LayoutTable.current() == active.candidate.language, !stopped else { invalidate(); return }
         if !should {
-            LayoutDiagnostics.emit(.dictionaryNo)
+            if answers[active.candidate.language] == true { LayoutDiagnostics.emit(.dictionaryOriginalWord) }
+            else if answers[active.candidate.language.other] == false { LayoutDiagnostics.emit(.dictionaryAlternateUnknown) }
+            else { LayoutDiagnostics.emit(.dictionaryNo) }
             correction = nil
             if pending { finishPending() }
             return

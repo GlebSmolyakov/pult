@@ -130,13 +130,14 @@ public enum LayoutDecision {
         return candidate.shouldConvert(known: known)
     }
     public static func candidate(_ strokes: [LayoutStroke], current: LayoutLanguage, table: LayoutTable) -> LayoutCandidate? {
-        guard strokes.count >= 2, strokes.count <= 64 else { return nil }
+        guard !strokes.isEmpty, strokes.count <= 64 else { return nil }
         let original = table.string(strokes, in: current)
         let alternate = table.string(strokes, in: current.other)
         guard eligible(original), eligible(alternate), alternate.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) }) else { return nil }
         return LayoutCandidate(original: original.lowercased(), alternate: alternate.lowercased(), language: current)
     }
     private static func eligible(_ word: String) -> Bool {
+        if word.count == 1 { return word.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) } }
         guard word.count >= 2 else { return false }
         guard word.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || ",.;'[]`<>:\"{}~".unicodeScalars.contains($0) }) else { return false }
         let chars = Array(word)

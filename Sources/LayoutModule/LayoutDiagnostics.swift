@@ -34,6 +34,8 @@ public enum LayoutLogEvent: String, CaseIterable {
     case excluded = "boundary: skip excluded app"
     case autoOff = "boundary: skip auto off"
     case dictionaryNo = "boundary: skip dictionary no"
+    case dictionaryOriginalWord = "boundary: skip typed text is a word"
+    case dictionaryAlternateUnknown = "boundary: skip other layout not a word"
     case convert = "boundary: convert"
     case released = "correction: released late"
     case applied = "correction: applied"

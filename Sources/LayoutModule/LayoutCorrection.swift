@@ -4,7 +4,13 @@ public struct LayoutCandidate {
     public let original: String
     public let alternate: String
     public let language: LayoutLanguage
+    public static let singleLetterWords: [LayoutLanguage: Set<String>] = [.russian: ["а", "в", "и", "к", "о", "с", "у", "я"], .english: ["a", "i"]]
     public func shouldConvert(known: (String, LayoutLanguage) -> Bool) -> Bool {
+        if original.count == 1, alternate.count == 1 {
+            let originalWord = Self.singleLetterWords[language]?.contains(original) ?? false
+            let alternateWord = Self.singleLetterWords[language.other]?.contains(alternate) ?? false
+            return !originalWord && alternateWord
+        }
         let originalKnown = original.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) && known(original, language)
         return !originalKnown && known(alternate, language.other)
     }
