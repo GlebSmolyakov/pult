@@ -1,21 +1,9 @@
 import AppKit
 import PultCore
 
-public struct LayoutReadBudget {
-    public let maxBytes: Int
-    private let deadline: TimeInterval
-    private let now: () -> TimeInterval
-    public init(maxBytes: Int = 32 * 1024 * 1024, seconds: TimeInterval = 0.2, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        self.maxBytes = maxBytes; self.now = now; deadline = now() + seconds
-    }
-    public func accepts(bytes: Int) -> Bool { bytes <= maxBytes && now() < deadline }
-}
-
 public protocol LayoutPasteboard: AnyObject {
     var count: Int { get }
-    func snapshot(budget: LayoutReadBudget) -> [[String: Data]]?
-    var hasOwnMarker: Bool { get }
-    func write(_ items: [[String: Data]]) -> Bool
+    func selection() -> [[String: Data]]?
     func writeText(_ text: String) -> Bool
 }
 
@@ -23,34 +11,17 @@ public final class SystemLayoutPasteboard: LayoutPasteboard {
     private let board = NSPasteboard.general
     public init() {}
     public var count: Int { board.changeCount }
-    public var hasOwnMarker: Bool { board.types?.contains(NSPasteboard.PasteboardType(ownPasteboardType)) == true }
-    public func snapshot(budget: LayoutReadBudget) -> [[String: Data]]? {
-        guard budget.accepts(bytes: 0) else { return nil }
-        var bytes = 0
-        var result: [[String: Data]] = []
-        for item in board.pasteboardItems ?? [] {
-            var saved: [String: Data] = [:]
-            for type in item.types {
-                guard budget.accepts(bytes: bytes), let data = item.data(forType: type) else { return nil }
-                bytes += data.count
-                guard budget.accepts(bytes: bytes) else { return nil }
-                saved[type.rawValue] = data
-            }
-            result.append(saved)
+    public func selection() -> [[String: Data]]? {
+        guard let items = board.pasteboardItems, items.count == 1, let item = items.first else { return nil }
+        let types = Set((board.types ?? []).map(\.rawValue) + item.types.map(\.rawValue))
+        guard Set(sensitivePasteboardTypes).isDisjoint(with: types),
+              let data = item.data(forType: .string), data.count <= 1024 * 1024 else { return nil }
+        var result = [NSPasteboard.PasteboardType.string.rawValue: data]
+        if types.contains("vscode-editor-data") {
+            guard let metadata = item.data(forType: NSPasteboard.PasteboardType("vscode-editor-data")), metadata.count <= 65536 else { return nil }
+            result["vscode-editor-data"] = metadata
         }
-        return budget.accepts(bytes: bytes) ? result : nil
-    }
-    public func write(_ items: [[String: Data]]) -> Bool {
-        var objects: [NSPasteboardItem] = []
-        for values in items {
-            let item = NSPasteboardItem()
-            for (type, data) in values {
-                guard item.setData(data, forType: NSPasteboard.PasteboardType(type)) else { return false }
-            }
-            objects.append(item)
-        }
-        board.clearContents()
-        return objects.isEmpty || board.writeObjects(objects)
+        return [result]
     }
     public func writeText(_ text: String) -> Bool {
         let item = NSPasteboardItem()
@@ -62,8 +33,7 @@ public final class SystemLayoutPasteboard: LayoutPasteboard {
 }
 
 public final class LayoutSelection {
-    public typealias Snapshot = [[String: Data]]
-    public typealias Reader = (@escaping () -> Snapshot?, @escaping (Snapshot?) -> Void) -> Void
+    public typealias Reader = (@escaping () -> [[String: Data]]?, @escaping ([[String: Data]]?) -> Void) -> Void
     private static let readQueue = DispatchQueue(label: "Pult layout clipboard", qos: .userInitiated)
     private static let readLock = NSLock()
     private static var reading = false
@@ -71,42 +41,25 @@ public final class LayoutSelection {
     private let historyHook: ClipboardHistoryHook
     private let quiet: QuietPasteboard
     private let later: (Double, @escaping () -> Void) -> Void
-    private let read: Reader
-    private var readID = 0
     private let now: () -> TimeInterval
-    public var onRestorationFailure: (() -> Void)?
+    private let read: Reader
+    private var finished = false
     public init(board: LayoutPasteboard, quiet: QuietPasteboard = .shared, historyHook: ClipboardHistoryHook = .shared, later: @escaping (Double, @escaping () -> Void) -> Void = { delay, body in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: body) }, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, read: Reader? = nil) {
         self.historyHook = historyHook
         self.board = board; self.quiet = quiet; self.later = later; self.now = now
         self.read = read ?? { work, done in
-            LayoutSelection.readLock.lock()
-            guard !LayoutSelection.reading else { LayoutSelection.readLock.unlock(); done(nil); return }
-            LayoutSelection.reading = true
-            LayoutSelection.readLock.unlock()
-            LayoutSelection.readQueue.async {
+            Self.readLock.lock()
+            guard !Self.reading else { Self.readLock.unlock(); done(nil); return }
+            Self.reading = true
+            Self.readLock.unlock()
+            Self.readQueue.async {
                 let result = work()
-                LayoutSelection.readLock.lock(); LayoutSelection.reading = false; LayoutSelection.readLock.unlock()
+                Self.readLock.lock(); Self.reading = false; Self.readLock.unlock()
                 DispatchQueue.main.async { done(result) }
             }
         }
     }
-    private func snapshot(maxBytes: Int = 32 * 1024 * 1024, done: @escaping (Snapshot?) -> Void) {
-        readID += 1
-        let id = readID
-        let budget = LayoutReadBudget(maxBytes: maxBytes, now: now)
-        later(0.2) { [self] in
-            guard readID == id else { return }
-            readID += 1
-            done(nil)
-        }
-        read({ [board] in board.snapshot(budget: budget) }) { [self] result in
-            guard readID == id else { return }
-            readID += 1
-            guard let result, budget.accepts(bytes: result.reduce(0) { $0 + $1.values.reduce(0) { $0 + $1.count } }) else { done(nil); return }
-            done(result)
-        }
-    }
-    public static func selectedText(_ items: Snapshot) -> String? {
+    public static func selectedText(_ items: [[String: Data]]) -> String? {
         guard items.count == 1, let item = items.first, Set(sensitivePasteboardTypes).isDisjoint(with: item.keys),
               let data = item[NSPasteboard.PasteboardType.string.rawValue], data.count <= 1024 * 1024,
               let text = String(data: data, encoding: .utf8), !text.isEmpty,
@@ -119,74 +72,42 @@ public final class LayoutSelection {
     }
     public func run(valid: @escaping () -> Bool, send: @escaping (UInt16) -> Bool, transform: @escaping (String) -> String, pasted: @escaping () -> Void, completion: @escaping () -> Void) {
         guard valid() else { completion(); return }
-        let initialCount = board.count
+        let initial = board.count
         historyHook.captureCurrent()
-        guard valid(), board.count == initialCount, quiet.begin() else { completion(); return }
-        snapshot { [self] saved in
-            guard let saved, board.count == initialCount, valid() else { quiet.end(); completion(); return }
-            let marked = board.write([[ownPasteboardType: Data()]])
-            let cleared = board.count
-            quiet.record(cleared)
-            guard marked, valid() else { finish(saved, expected: cleared, completion: completion); return }
-            let sent = send(8)
-            poll(initial: cleared, saved: saved, remaining: 10, valid: { sent && valid() }, send: send, transform: transform, pasted: pasted, completion: completion)
+        guard valid(), board.count == initial, quiet.begin() else { completion(); return }
+        let deadline = now() + 0.25
+        let finish = { [self] in
+            guard !finished else { return }
+            finished = true
+            quiet.end()
+            completion()
         }
+        guard send(8) else { finish(); return }
+        later(0.25, finish)
+        poll(initial: initial, deadline: deadline, valid: valid, send: send, transform: transform, pasted: pasted, finish: finish)
     }
-    private func poll(initial: Int, saved: Snapshot, remaining: Int, valid: @escaping () -> Bool, send: @escaping (UInt16) -> Bool, transform: @escaping (String) -> String, pasted: @escaping () -> Void, completion: @escaping () -> Void) {
-        later(0.02) { [self] in
+    private func poll(initial: Int, deadline: TimeInterval, valid: @escaping () -> Bool, send: @escaping (UInt16) -> Bool, transform: @escaping (String) -> String, pasted: @escaping () -> Void, finish: @escaping () -> Void) {
+        later(min(0.01, max(0, deadline - now()))) { [self] in
+            guard !finished else { return }
+            guard valid(), now() < deadline else { finish(); return }
             let copied = board.count
-            if copied == initial && remaining > 1 {
-                poll(initial: initial, saved: saved, remaining: remaining - 1, valid: valid, send: send, transform: transform, pasted: pasted, completion: completion)
-                return
-            }
             if copied == initial {
-                restore(saved, expected: initial)
-                quarantine(initial: board.count, saved: saved, remaining: 75, completion: completion)
+                poll(initial: initial, deadline: deadline, valid: valid, send: send, transform: transform, pasted: pasted, finish: finish)
                 return
             }
-            guard copied == initial + 1, !board.hasOwnMarker else { finish(saved, expected: initial, completion: completion); return }
+            guard copied == initial + 1 else { finish(); return }
             quiet.record(copied)
-            guard copied != initial, valid() else { finish(saved, expected: copied, completion: completion); return }
-            snapshot(maxBytes: 1024 * 1024) { [self] items in
-                guard valid(), board.count == copied, let items, let text = Self.selectedText(items) else { finish(saved, expected: copied, completion: completion); return }
+            read({ [board] in board.selection() }) { [self] items in
+                guard !finished else { return }
+                guard valid(), now() < deadline, board.count == copied, let items, let text = Self.selectedText(items) else { finish(); return }
                 let converted = transform(text)
-                guard valid(), board.count == copied else { finish(saved, expected: copied, completion: completion); return }
-                paste(converted, saved: saved, valid: valid, send: send, pasted: pasted, completion: completion)
+                guard valid(), board.count == copied else { finish(); return }
+                let success = board.writeText(converted)
+                let written = board.count
+                quiet.record(written)
+                if success, valid(), board.count == written, send(9) { pasted() }
+                finish()
             }
         }
-    }
-    private func paste(_ text: String, saved: Snapshot, valid: () -> Bool, send: (UInt16) -> Bool, pasted: () -> Void, completion: @escaping () -> Void) {
-        let success = board.writeText(text)
-        let written = board.count
-        quiet.record(written)
-        guard success, valid(), board.count == written, send(9) else {
-            finish(saved, expected: written, completion: completion)
-            return
-        }
-        pasted()
-        quiet.end()
-        completion()
-    }
-    private func quarantine(initial: Int, saved: Snapshot, remaining: Int, completion: @escaping () -> Void) {
-        later(0.02) { [self] in
-            let copied = board.count
-            if copied != initial {
-                if copied == initial + 1, !board.hasOwnMarker { quiet.record(copied); finish(saved, expected: copied, completion: completion) }
-                else { quiet.end(); completion() }
-            } else if remaining > 1 {
-                quarantine(initial: initial, saved: saved, remaining: remaining - 1, completion: completion)
-            } else { quiet.end(); completion() }
-        }
-    }
-    private func restore(_ saved: Snapshot, expected: Int) {
-        guard board.count == expected else { return }
-        let restored = board.write(saved)
-        quiet.record(board.count)
-        if !restored { onRestorationFailure?() }
-    }
-    private func finish(_ saved: Snapshot, expected: Int, completion: @escaping () -> Void) {
-        restore(saved, expected: expected)
-        quiet.end()
-        completion()
     }
 }

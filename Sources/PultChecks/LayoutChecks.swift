@@ -7,6 +7,9 @@ func layoutChecks() throws {
     let table: LayoutTable
     do { table = try LayoutTable() }
     catch { check(false, "Нужны установленные RussianWin и ABC: \(error.localizedDescription)"); return }
+    try layoutRunChecks(table: table)
+    try layoutCapsChecks(table: table)
+    try layoutCorrectionChecks(table: table)
     let russianWords: Set<String> = ["привет", "как", "будет", "люблю"]
     let englishWords: Set<String> = ["hello", "how", "are", "you"]
     func known(_ word: String, _ language: LayoutLanguage) -> Bool {
@@ -108,15 +111,16 @@ private func layoutEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: St
 private final class FakeLayoutPasteboard: LayoutPasteboard {
     var count = 1
     var items: [[String: Data]] = [["public.utf8-plain-text": Data("original".utf8), "public.rtf": Data([1, 2])]]
-    var text: String? {
-        return items.first?["public.utf8-plain-text"].flatMap { String(data: $0, encoding: .utf8) }
-    }
-    var hasOwnMarker: Bool { items.contains { $0[ownPasteboardType] != nil } }
-    var onSnapshot: (() -> Void)?
-    func snapshot(budget: LayoutReadBudget) -> [[String: Data]]? { onSnapshot?(); return budget.accepts(bytes: items.flatMap { $0.values }.reduce(0) { $0 + $1.count }) ? items : nil }
-    @discardableResult func write(_ items: [[String: Data]]) -> Bool { self.items = items; count += 1; return true }
+    var reads = 0
+    var writes = 0
+    var onRead: (() -> Void)?
+    var text: String? { items.first?["public.utf8-plain-text"].flatMap { String(data: $0, encoding: .utf8) } }
+    func selection() -> [[String: Data]]? { reads += 1; onRead?(); return items }
+    func copy(_ items: [[String: Data]]) { self.items = items; count += 1 }
     func writeText(_ text: String) -> Bool {
-        write([["public.utf8-plain-text": Data(text.utf8), "org.nspasteboard.TransientType": Data()]])
+        writes += 1
+        copy([["public.utf8-plain-text": Data(text.utf8), "org.nspasteboard.TransientType": Data()]])
+        return true
     }
 }
 
@@ -135,148 +139,97 @@ private final class LayoutTestClock {
 
 func layoutSelectionChecks() throws {
     let table = try LayoutTable()
-    let secretMarkers = sensitivePasteboardTypes
-    let scenarios = ["convert", "case", "no selection", "external", "invalid", "secure after copy", "secure", "no text", "snapshot invalid", "send failure", "paste failure", "transform invalid", "transform external", "line copy", "CRLF", "vscode empty", "vscode selection", "snapshot timeout", "snapshot oversize", "snapshot external", "copy timeout", "copy external", "late copy cancelled", "send failure after copy", "external before poll", "external before cancelled poll"] + secretMarkers
+    let scenarios = ["convert", "case", "no selection", "cancel", "secure", "no text", "line", "CRLF", "vscode empty", "vscode selection", "slow read", "external", "transform cancel", "send failure", "late copy"] + sensitivePasteboardTypes
     for scenario in scenarios {
         let board = FakeLayoutPasteboard()
-        if scenario == "snapshot oversize" { board.items = [["public.png": Data(count: 32 * 1024 * 1024 + 1)]] }
         let original = board.items
         let quiet = QuietPasteboard()
         let clock = LayoutTestClock()
-        var readCount = 0
         var delayed: (() -> Void)?
         let transaction = LayoutSelection(board: board, quiet: quiet, later: clock.later, now: { clock.time }, read: { work, done in
-            readCount += 1
-            if scenario == "snapshot timeout" || (["copy timeout", "copy external"].contains(scenario) && readCount == 2) { delayed = { done(work()) }; return }
-            done(work())
+            if scenario == "slow read" { delayed = { done(work()) } }
+            else { done(work()) }
         })
         var sent: [UInt16] = []
         var completed = 0
+        var completedAt = 0.0
         var valid = scenario != "secure"
-        var pastedText: String?
-        var markerSeen = false
-        var previous = board.count
-        if scenario == "snapshot invalid" { board.onSnapshot = { valid = false } }
-        if scenario == "snapshot external" { board.onSnapshot = { board.write([["public.utf8-plain-text": Data("external".utf8)]]) } }
         transaction.run(valid: { valid }, send: { code in
             if scenario == "send failure" { return false }
             sent.append(code)
             if code == 8 {
-                markerSeen = board.items == [["local.pult.own": Data()]]
-                check(markerSeen, "clipboard cleared with own marker before copy: \(scenario)")
-                if scenario != "no selection" {
+                layoutEqual(board.items, original, "copy starts without reading or clearing previous clipboard")
+                layoutEqual(board.reads, 0)
+                if !["no selection", "late copy"].contains(scenario) {
                     var item = ["public.utf8-plain-text": Data("ghbdtn".utf8)]
                     if scenario == "no text" { item = ["public.png": Data([3])] }
-                    if secretMarkers.contains(scenario) { item[scenario] = Data() }
-                    if scenario == "line copy" { item["public.utf8-plain-text"] = Data("ghbdtn\n".utf8) }
+                    if sensitivePasteboardTypes.contains(scenario) { item[scenario] = Data() }
+                    if scenario == "line" { item["public.utf8-plain-text"] = Data("ghbdtn\n".utf8) }
                     if scenario == "CRLF" { item["public.utf8-plain-text"] = Data("ghbdtn\r\n".utf8) }
                     if scenario == "vscode empty" { item["vscode-editor-data"] = Data("{\"isFromEmptySelection\":true}".utf8) }
                     if scenario == "vscode selection" { item["vscode-editor-data"] = Data("{\"isFromEmptySelection\":false}".utf8) }
-                    if scenario == "late copy cancelled" { clock.later(0.05) { board.write([item]) }; valid = false }
-                    else { board.write([item]) }
-                    check(!quiet.consumeChange(board.count, previous: &previous), "temporary copy never enters watcher")
+                    board.copy([item])
                 }
-                if scenario == "invalid" || scenario == "secure after copy" { valid = false }
-                if scenario == "send failure after copy" { return false }
-            }
-            if code == 9 {
-                if scenario == "paste failure" { return false }
-                pastedText = board.text
+                if scenario == "cancel" { valid = false }
+                if scenario == "external" { board.copy([["public.utf8-plain-text": Data("external".utf8)]]) }
+                if scenario == "late copy" { clock.later(0.3) { board.copy([["public.utf8-plain-text": Data("late".utf8)]]) } }
             }
             return true
         }, transform: {
-            if scenario == "transform invalid" { valid = false }
-            if scenario == "transform external" { board.write([["public.utf8-plain-text": Data("external".utf8)]]) }
+            if scenario == "transform cancel" { valid = false }
             return scenario == "case" ? LayoutDecision.invertedCase($0) : table.convert($0, from: .english)
-        }, pasted: {}, completion: { completed += 1 })
-        if scenario == "external before poll" || scenario == "external before cancelled poll" {
-            board.write([["public.utf8-plain-text": Data("external".utf8)]])
-            if scenario == "external before cancelled poll" { valid = false }
-            check(!quiet.consumeChange(board.count, previous: &previous))
-        }
-        clock.next()
-        if scenario == "external" || scenario == "copy external" {
-            board.write([["public.utf8-plain-text": Data("external".utf8)]])
-            if scenario == "copy external" { check(!quiet.consumeChange(board.count, previous: &previous), "external copy deferred during snapshot") }
-            else { check(!quiet.shouldSkip(board.count), "external copy after paste is immediately eligible") }
-        }
+        }, pasted: {}, completion: { completed += 1; completedAt = clock.time })
         clock.drain()
         delayed?()
-        clock.drain()
         layoutEqual(completed, 1, scenario)
-        let external = ["external", "copy external", "transform external", "snapshot external", "external before poll", "external before cancelled poll", ownPasteboardType].contains(scenario)
-        if external { layoutEqual(board.text, scenario == ownPasteboardType ? "ghbdtn" : "external", scenario); check(quiet.consumeChange(board.count, previous: &previous), "external copy recorded after quiet window") }
-        else if ["convert", "case", "vscode selection"].contains(scenario) {
-            layoutEqual(board.text, scenario == "case" ? "GHBDTN" : "привет", scenario)
-            check(board.items.first?["org.nspasteboard.TransientType"] != nil)
-            check(!quiet.consumeChange(board.count, previous: &previous), "transformed clipboard never enters history: \(scenario)")
-        } else {
-            layoutEqual(board.items, original, scenario)
-            check(!quiet.consumeChange(board.count, previous: &previous), "restored clipboard never enters history: \(scenario)")
-        }
-        if ["convert", "case", "external", "vscode selection"].contains(scenario) {
+        check(completedAt <= 0.25, scenario)
+        if ["convert", "case", "vscode selection"].contains(scenario) {
             layoutEqual(sent, [8, 9], scenario)
-            layoutEqual(pastedText, scenario == "case" ? "GHBDTN" : "привет", scenario)
-        } else { check(pastedText == nil, "rejected copy never pasted: \(scenario)") }
-        if ["snapshot timeout", "snapshot oversize", "snapshot external", "snapshot invalid", "secure"].contains(scenario) { check(sent.isEmpty, "failed snapshot never sends copy") }
-        board.write([["public.utf8-plain-text": Data("next user copy".utf8)]])
-        check(!quiet.shouldSkip(board.count), "next external copy is recorded")
+            layoutEqual(board.text, scenario == "case" ? "GHBDTN" : "привет")
+            check(board.items.first?["org.nspasteboard.TransientType"] != nil)
+            layoutEqual(board.writes, 1)
+        } else {
+            check(!sent.contains(9), scenario)
+            layoutEqual(board.writes, 0, "rejected copy never restores or overwrites clipboard")
+        }
+        if ["no selection", "secure", "send failure"].contains(scenario) {
+            layoutEqual(board.items, original)
+            layoutEqual(board.reads, 0)
+        }
+        if scenario == "late copy" { layoutEqual(board.text, "late"); check(!quiet.shouldSkip(board.count)) }
+        if scenario == "external" { layoutEqual(board.text, "external"); check(!quiet.shouldSkip(board.count)) }
+        board.copy([["public.utf8-plain-text": Data("next".utf8)]])
+        check(!quiet.shouldSkip(board.count))
     }
-    let slowBoard = FakeLayoutPasteboard()
-    let originalSlow = slowBoard.items
-    let slowQuiet = QuietPasteboard()
+    let board = FakeLayoutPasteboard()
     let entered = DispatchSemaphore(value: 0)
     let release = DispatchSemaphore(value: 0)
     let exited = DispatchSemaphore(value: 0)
-    var readOffMain = false
-    slowBoard.onSnapshot = {
-        readOffMain = !Thread.isMainThread
+    var offMain = false
+    board.onRead = {
+        offMain = !Thread.isMainThread
         entered.signal()
         _ = release.wait(timeout: .now() + 2)
         exited.signal()
     }
-    let slowSelection = LayoutSelection(board: slowBoard, quiet: slowQuiet)
-    var slowCompleted = 0
-    var slowSent: [UInt16] = []
-    slowSelection.run(valid: { true }, send: { slowSent.append($0); return true }, transform: { $0 }, pasted: {}, completion: { slowCompleted += 1 })
-    check(entered.wait(timeout: .now() + 1) == .success)
-    check(readOffMain, "real snapshot scheduler reads off main thread")
+    let transaction = LayoutSelection(board: board, quiet: QuietPasteboard())
+    var completed = 0
+    transaction.run(valid: { true }, send: { code in
+        check(code == 8)
+        board.copy([["public.utf8-plain-text": Data("ghbdtn".utf8)]])
+        return true
+    }, transform: { $0 }, pasted: {}, completion: { completed += 1 })
     let deadline = Date().addingTimeInterval(1)
-    while slowCompleted == 0 && Date() < deadline { _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
-    layoutEqual(slowCompleted, 1, "main-thread watchdog finishes while snapshot reader is blocked")
-    layoutEqual(slowBoard.items, originalSlow, "snapshot timeout never clears clipboard")
-    check(!slowQuiet.shouldSkip(slowBoard.count), "snapshot timeout releases quiet window")
-    let concurrentBoard = FakeLayoutPasteboard()
-    var concurrentFinished = false
-    LayoutSelection(board: concurrentBoard, quiet: slowQuiet).run(valid: { true }, send: { _ in check(false, "blocked reader must not queue another copy"); return true }, transform: { $0 }, pasted: {}, completion: { concurrentFinished = true })
-    check(concurrentFinished, "timed-out reader cannot accumulate more snapshot jobs")
+    while completed == 0 && Date() < deadline { _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    check(entered.wait(timeout: .now() + 0.1) == .success)
+    check(offMain)
+    layoutEqual(completed, 1)
+    layoutEqual(board.writes, 0)
     release.signal()
     check(exited.wait(timeout: .now() + 1) == .success)
     _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.03))
-    layoutEqual(slowCompleted, 1, "late snapshot callback ignored")
-    check(slowSent.isEmpty, "late snapshot never sends copy")
-    var now = 0.0
-    let budget = LayoutReadBudget(maxBytes: 8, seconds: 0.2, now: { now })
-    check(budget.accepts(bytes: 8))
-    check(!budget.accepts(bytes: 9), "snapshot size ceiling")
-    now = 0.2
-    check(!budget.accepts(bytes: 1), "snapshot time ceiling")
-    let quiet = QuietPasteboard()
-    var observed = 1
-    check(quiet.begin())
-    check(!quiet.begin(), "no overlapping transactions")
-    quiet.record(2)
-    check(!quiet.consumeChange(2, previous: &observed))
-    layoutEqual(observed, 1, "watcher does not advance in quiet window")
-    check(!quiet.consumeChange(3, previous: &observed))
-    quiet.end()
-    check(quiet.consumeChange(3, previous: &observed), "external change inside window is recorded afterwards")
-    check(!quiet.consumeChange(3, previous: &observed), "record once")
-    check(quiet.begin())
-    quiet.record(4)
-    check(!quiet.consumeChange(4, previous: &observed))
-    quiet.end()
-    check(!quiet.consumeChange(4, previous: &observed), "own restoration skipped afterwards")
+    layoutEqual(completed, 1)
+    layoutEqual(board.writes, 0)
 }
 
 func layoutQueueChecks() {

@@ -11,14 +11,24 @@ public enum LayoutLanguage: String, CaseIterable {
 public struct LayoutStroke: Equatable {
     public let code: UInt16
     public let shift: Bool
-    public init(_ code: UInt16, shift: Bool = false) { self.code = code; self.shift = shift }
+    public let capsLock: Bool
+    public init(_ code: UInt16, shift: Bool = false, capsLock: Bool = false) { self.code = code; self.shift = shift; self.capsLock = capsLock }
+    public init(_ code: UInt16, flags: CGEventFlags) {
+        self.init(code, shift: flags.contains(.maskShift), capsLock: flags.contains(.maskAlphaShift))
+    }
+    public var flags: CGEventFlags {
+        var result: CGEventFlags = []
+        if shift { result.insert(.maskShift) }
+        if capsLock { result.insert(.maskAlphaShift) }
+        return result
+    }
 }
 
 public final class LayoutTable {
     private var sources: [LayoutLanguage: TISInputSource] = [:]
     private var reverse: [LayoutLanguage: [String: LayoutStroke]] = [:]
     private var characters: [LayoutLanguage: [LayoutStrokeKey: String]] = [:]
-    private struct LayoutStrokeKey: Hashable { let code: UInt16; let shift: Bool }
+    private struct LayoutStrokeKey: Hashable { let code: UInt16; let shift: Bool; var capsLock = false }
     public init() throws {
         for language in LayoutLanguage.allCases {
             let filter = [kTISPropertyInputSourceID as String: language.rawValue] as CFDictionary
@@ -31,11 +41,14 @@ public final class LayoutTable {
             let layout = UnsafeRawPointer(CFDataGetBytePtr(data)).assumingMemoryBound(to: UCKeyboardLayout.self)
             for code in UInt16(0)..<128 {
                 for shift in [false, true] {
-                    var dead: UInt32 = 0
-                    var length = 0
-                    var chars = [UniChar](repeating: 0, count: 8)
-                    let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), shift ? UInt32(shiftKey >> 8) : 0, UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, chars.count, &length, &chars)
-                    if status == noErr, length > 0 { characters[language, default: [:]][LayoutStrokeKey(code: code, shift: shift)] = String(utf16CodeUnits: chars, count: length) }
+                    for capsLock in [false, true] {
+                        var dead: UInt32 = 0
+                        var length = 0
+                        var chars = [UniChar](repeating: 0, count: 8)
+                        let modifiers = (shift ? UInt32(shiftKey) : 0) | (capsLock ? UInt32(alphaLock) : 0)
+                        let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), modifiers >> 8, UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, chars.count, &length, &chars)
+                        if status == noErr, length > 0 { characters[language, default: [:]][LayoutStrokeKey(code: code, shift: shift, capsLock: capsLock)] = String(utf16CodeUnits: chars, count: length) }
+                    }
                 }
             }
             for code in UInt16(0)..<128 {
@@ -49,12 +62,23 @@ public final class LayoutTable {
         }
     }
     public func string(_ strokes: [LayoutStroke], in language: LayoutLanguage) -> String {
-        strokes.map { characters[language]?[LayoutStrokeKey(code: $0.code, shift: $0.shift)] ?? "" }.joined()
+        strokes.map { characters[language]?[LayoutStrokeKey(code: $0.code, shift: $0.shift, capsLock: $0.capsLock)] ?? "" }.joined()
     }
     public func isLetter(_ stroke: LayoutStroke) -> Bool {
         LayoutLanguage.allCases.contains { language in
             let text = string([stroke], in: language)
             return !text.isEmpty && text.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) }
+        }
+    }
+    public func isBoundary(_ stroke: LayoutStroke) -> Bool {
+        !isLetter(stroke) && isText(stroke) && LayoutLanguage.allCases.allSatisfy { language in
+            string([stroke], in: language).unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0) }
+        }
+    }
+    public func isText(_ stroke: LayoutStroke) -> Bool {
+        LayoutLanguage.allCases.allSatisfy {
+            let text = string([stroke], in: $0)
+            return text.count == 1 && text.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
         }
     }
     public func strokes(for text: String, in language: LayoutLanguage) -> [LayoutStroke]? {
@@ -83,8 +107,9 @@ public final class LayoutTable {
         return LayoutLanguage(rawValue: Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String)
     }
     @discardableResult public func select(_ language: LayoutLanguage) -> Bool {
-        guard let source = sources[language] else { return false }
-        return TISSelectInputSource(source) == noErr
+        guard Thread.isMainThread, let source = sources[language], TISSelectInputSource(source) == noErr else { return false }
+        LayoutCurrentSource.shared.value = language
+        return true
     }
 }
 
@@ -101,17 +126,21 @@ public final class LayoutCurrentSource: @unchecked Sendable {
 public enum LayoutDecision {
     public static func allowed(auto: Bool, excluded: Bool, secure: Bool) -> Bool { auto && !excluded && !secure }
     public static func shouldConvert(_ strokes: [LayoutStroke], current: LayoutLanguage, table: LayoutTable, known: (String, LayoutLanguage) -> Bool) -> Bool {
+        guard let candidate = candidate(strokes, current: current, table: table) else { return false }
+        return candidate.shouldConvert(known: known)
+    }
+    public static func candidate(_ strokes: [LayoutStroke], current: LayoutLanguage, table: LayoutTable) -> LayoutCandidate? {
+        guard strokes.count >= 2, strokes.count <= 64 else { return nil }
         let original = table.string(strokes, in: current)
         let alternate = table.string(strokes, in: current.other)
-        guard strokes.count >= 2, strokes.count <= 64, eligible(original), eligible(alternate), alternate.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) }) else { return false }
-        return !known(original, current) && known(alternate, current.other)
+        guard eligible(original), eligible(alternate), alternate.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) }) else { return nil }
+        return LayoutCandidate(original: original.lowercased(), alternate: alternate.lowercased(), language: current)
     }
     private static func eligible(_ word: String) -> Bool {
         guard word.count >= 2 else { return false }
-        let letters = word.unicodeScalars.filter { CharacterSet.letters.contains($0) }
-        guard !letters.isEmpty, word.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || ",.;'[]`".unicodeScalars.contains($0) }) else { return false }
+        guard word.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || ",.;'[]`<>:\"{}~".unicodeScalars.contains($0) }) else { return false }
         let chars = Array(word)
-        if chars.count > 1 && chars.dropFirst().contains(where: { $0.isUppercase }) { return false }
+        if chars.count > 1 && chars.dropFirst().contains(where: { $0.isUppercase }) && word != word.uppercased() { return false }
         return true
     }
     public static func invertedCase(_ text: String) -> String {
@@ -146,6 +175,9 @@ public struct OptionGesture {
     public init() {}
     public mutating func cancel() { clean = false }
     public mutating func reset() { down = false; clean = false }
+    public mutating func flags(_ flags: CGEventFlags, keyCode: UInt16? = nil) -> Bool {
+        self.flags(option: flags.contains(.maskAlternate), other: keyCode == 57 || !flags.intersection([.maskCommand, .maskControl, .maskShift, .maskSecondaryFn]).isEmpty)
+    }
     public mutating func flags(option: Bool, other: Bool) -> Bool {
         if option && !down { clean = !other }
         if other { clean = false }
@@ -164,7 +196,7 @@ public struct LayoutReplacement {
         self.word = word; self.target = target; self.trailingSpace = trailingSpace
     }
     @discardableResult public func perform(select: (LayoutLanguage) -> Bool, send: (LayoutStroke) -> Bool) -> Bool {
-        guard !word.isEmpty, word.count <= 64, select(target) else { return false }
+        guard !word.isEmpty, word.count <= 512, select(target) else { return false }
         for _ in 0..<(word.count + (trailingSpace ? 1 : 0)) { if !send(LayoutStroke(51)) { return false } }
         for stroke in word { if !send(stroke) { return false } }
         if trailingSpace && !send(LayoutStroke(49)) { return false }

@@ -1,0 +1,70 @@
+import Foundation
+
+public struct LayoutCandidate {
+    public let original: String
+    public let alternate: String
+    public let language: LayoutLanguage
+    public func shouldConvert(known: (String, LayoutLanguage) -> Bool) -> Bool {
+        let originalKnown = original.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) && known(original, language)
+        return !originalKnown && known(alternate, language.other)
+    }
+}
+
+public struct LayoutDictionaryCache {
+    private struct Key: Hashable { let text: String; let language: LayoutLanguage }
+    private var values: [Key: (Bool, UInt64)] = [:]
+    private var tick: UInt64 = 0
+    private let capacity: Int
+    public var count: Int { values.count }
+    public init(capacity: Int = 2000) { self.capacity = max(1, capacity) }
+    public mutating func known(_ text: String, language: LayoutLanguage, lookup: () -> Bool) -> Bool {
+        tick &+= 1
+        let key = Key(text: text, language: language)
+        if let value = values[key] { values[key] = (value.0, tick); return value.0 }
+        let result = lookup()
+        if values.count >= capacity, let oldest = values.min(by: { $0.value.1 < $1.value.1 })?.key { values.removeValue(forKey: oldest) }
+        values[key] = (result, tick)
+        return result
+    }
+}
+
+public struct LayoutReplayStroke: Equatable {
+    public let stroke: LayoutStroke
+    public let text: String?
+    public init(_ stroke: LayoutStroke, text: String? = nil) { self.stroke = stroke; self.text = text }
+}
+
+public struct LayoutCorrection {
+    public let word: [LayoutStroke]
+    public let boundary: LayoutReplayStroke
+    public private(set) var tail: [LayoutReplayStroke] = []
+    public private(set) var released = false
+    public private(set) var cancelled = false
+    public let deadline: TimeInterval
+    public init(word: [LayoutStroke], boundary: LayoutReplayStroke, now: TimeInterval) {
+        self.word = word; self.boundary = boundary; self.deadline = now + 0.04
+    }
+    public mutating func release(now: TimeInterval) -> Bool {
+        guard !released, !cancelled, now >= deadline else { return false }
+        released = true
+        if [36, 48].contains(boundary.stroke.code) { cancelled = true }
+        return true
+    }
+    public mutating func append(_ item: LayoutReplayStroke) {
+        guard released, !cancelled else { return }
+        if item.stroke.code == 51 {
+            if tail.isEmpty { cancelled = true } else { tail.removeLast() }
+        } else if word.count + 1 + tail.count < 512 { tail.append(item) }
+        else { cancelled = true }
+    }
+    public var deletionCount: Int { word.count + (released ? 1 + tail.count : 0) }
+    @discardableResult public func perform(select: () -> Bool, send: (LayoutReplayStroke) -> Bool) -> Bool {
+        guard !cancelled, !word.isEmpty, select() else { return false }
+        for _ in 0..<deletionCount { if !send(LayoutReplayStroke(LayoutStroke(51))) { return false } }
+        for stroke in word { if !send(LayoutReplayStroke(stroke)) { return false } }
+        if released {
+            for item in [boundary] + tail { if !send(item) { return false } }
+        }
+        return true
+    }
+}
