@@ -2,6 +2,7 @@ import AppKit
 import LayoutModule
 
 func layoutDiagnosticsChecks() {
+    expectEqual(LayoutLogEvent.toggle.rawValue, "option: toggle word")
     var diagnostics = LayoutDiagnostics()
     var logged: [LayoutLogEvent] = []
     for _ in 0..<20 { diagnostics.updateInactive(.secure) { logged.append($0) } }

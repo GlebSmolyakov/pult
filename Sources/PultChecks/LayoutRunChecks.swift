@@ -7,6 +7,7 @@ private final class LayoutRunFixture {
     var language = LayoutLanguage.english
     var text = "existing: "
     var sent: [LayoutStroke] = []
+    var unicodeSent: [String] = []
     var jobs: [() -> Void] = []
     var generation = 0
     var selections = 0
@@ -23,19 +24,25 @@ private final class LayoutRunFixture {
         var candidate: [LayoutStroke]?
         for key in try require(table.strokes(for: text, in: language)) {
             let stroke = LayoutStroke(key.code, flags: flags ?? key.flags)
-            candidate = state.keyDown(stroke.code, flags: stroke.flags, table: table)
+            candidate = state.keyDown(stroke.code, flags: stroke.flags, table: table, language: language)
             _ = send(stroke)
         }
         return candidate
     }
     func option() {
-        guard let replacement = state.manualReplacement(current: language) else { selections += 1; return }
+        guard let replacement = state.manualReplacement(current: language, table: table) else { selections += 1; return }
         let token = generation
         jobs.append { [self] in
             guard token == generation else { return }
             let replaced = replacement.perform(select: { self.language = $0; return true }, send: {
                 guard token == self.generation else { return false }
                 return self.send($0)
+            }, sendUnicode: {
+                guard token == self.generation else { return false }
+                self.unicodeSent.append($0)
+                self.text += $0
+                self.onSend?()
+                return true
             })
             guard token == generation else { return }
             if replaced {
@@ -52,6 +59,68 @@ private final class LayoutRunFixture {
 }
 
 func layoutRunChecks(table: LayoutTable) throws {
+    for (typed, converted, deletions, tail): (String, String, Int, [String]) in [
+        ("у меня потребность в проведении фи ", "у меня потребность в проведении ab ", 3, [" "]),
+        ("фи, ", "ab, ", 4, [",", " "]),
+        ("фи123! ", "ab123! ", 7, ["1", "2", "3", "!", " "])
+    ] {
+        let fixture = LayoutRunFixture(table: table)
+        fixture.language = .russian
+        try fixture.type(typed)
+        let strokes = fixture.state.strokes
+        for expected in [converted, typed, converted, typed] {
+            fixture.sent.removeAll()
+            fixture.unicodeSent.removeAll()
+            fixture.option()
+            fixture.advance()
+            expectEqual(fixture.text, "existing: " + expected)
+            expectEqual(fixture.language, expected == converted ? .english : .russian)
+            expectEqual(fixture.sent.filter { $0.code == 51 }.count, deletions)
+            expectEqual(Array(fixture.sent.dropFirst(deletions)), try require(table.strokes(for: "фи", in: .russian)))
+            expectEqual(fixture.unicodeSent, tail)
+            expectEqual(fixture.state.strokes, strokes)
+        }
+        expectEqual(fixture.selections, 0)
+    }
+    for typed in [" ", ",!?123 "] {
+        let fixture = LayoutRunFixture(table: table)
+        fixture.language = .russian
+        try fixture.type(typed)
+        check(!fixture.state.strokes.isEmpty)
+        fixture.sent.removeAll()
+        fixture.option()
+        fixture.advance()
+        expectEqual(fixture.selections, 1)
+        expectEqual(fixture.text, "existing: " + typed)
+        expectEqual(fixture.language, .russian)
+        check(fixture.sent.isEmpty && fixture.unicodeSent.isEmpty)
+    }
+    let extendedTail = LayoutRunFixture(table: table)
+    extendedTail.language = .russian
+    try extendedTail.type("фи, ")
+    extendedTail.option()
+    extendedTail.advance()
+    try extendedTail.type("@")
+    extendedTail.option()
+    extendedTail.advance()
+    expectEqual(extendedTail.text, "existing: фи, @")
+    extendedTail.option()
+    extendedTail.advance()
+    expectEqual(extendedTail.text, "existing: ab, @")
+    for _ in 0..<3 {
+        extendedTail.state.keyDown(LayoutStroke(51), letter: false)
+        _ = extendedTail.send(LayoutStroke(51))
+    }
+    extendedTail.option()
+    extendedTail.advance()
+    expectEqual(extendedTail.text, "existing: фи")
+
+    let numbered = LayoutRunFixture(table: table)
+    try numbered.type("left a1bc12 ")
+    numbered.option()
+    numbered.advance()
+    expectEqual(numbered.text, "existing: left a1ис12 ")
+
     for (typed, visible, expected): (String, String, String) in [
         ("a--", "a—", "a—"), ("a-- ", "a— ", "a— "),
         ("a--b", "a—b", "a—и"), ("--", "—", "—"),
@@ -83,7 +152,7 @@ func layoutRunChecks(table: LayoutTable) throws {
         fixture.language = .english
         let keys: [UInt16] = [35, 3, 43, 40, 47, 4, 17, 16, 38]
         for code in keys {
-            fixture.state.keyDown(code, flags: [], table: table)
+            fixture.state.keyDown(code, flags: [], table: table, language: fixture.language)
             _ = fixture.send(LayoutStroke(code))
         }
         expectEqual(fixture.text, "existing: ся. pf,k.htyj")
@@ -111,12 +180,12 @@ func layoutRunChecks(table: LayoutTable) throws {
         try caps.type("ghbdtn vbh", flags: flags)
         let strokes = caps.state.strokes
         expectEqual(caps.text, "existing: GHBDTN VBH")
-        for expected in ["ПРИВЕТ МИР", "GHBDTN VBH", "ПРИВЕТ МИР"] {
+        for expected in ["GHBDTN МИР", "GHBDTN VBH", "GHBDTN МИР"] {
             caps.sent.removeAll()
             caps.option()
             caps.advance()
             expectEqual(caps.text, "existing: " + expected)
-            expectEqual(caps.sent, Array(repeating: LayoutStroke(51), count: strokes.count) + strokes)
+            expectEqual(caps.sent, Array(repeating: LayoutStroke(51), count: 3) + Array(strokes.suffix(3)))
             expectEqual(caps.state.strokes, strokes)
         }
     }
@@ -126,7 +195,7 @@ func layoutRunChecks(table: LayoutTable) throws {
     try toggledCaps.type(" vbh")
     toggledCaps.option()
     toggledCaps.advance()
-    expectEqual(toggledCaps.text, "existing: ПРИВЕТ мир")
+    expectEqual(toggledCaps.text, "existing: GHBDTN мир")
 
     let capsUndo = LayoutRunFixture(table: table)
     let capsWord = try require(capsUndo.type("ghbdtn ", flags: .maskAlphaShift))
@@ -141,13 +210,13 @@ func layoutRunChecks(table: LayoutTable) throws {
     let fixture = LayoutRunFixture(table: table)
     try fixture.type("ghbdtn vbh")
     let strokes = fixture.state.strokes
-    for expected in ["привет мир", "ghbdtn vbh", "привет мир"] {
+    for expected in ["ghbdtn мир", "ghbdtn vbh", "ghbdtn мир"] {
         fixture.sent.removeAll()
         fixture.option()
         check(fixture.sent.isEmpty, "replacement waits for injected clock")
         fixture.advance()
         expectEqual(fixture.text, "existing: " + expected)
-        expectEqual(fixture.sent, Array(repeating: LayoutStroke(51), count: strokes.count) + strokes)
+        expectEqual(fixture.sent, Array(repeating: LayoutStroke(51), count: 3) + Array(strokes.suffix(3)))
         expectEqual(fixture.state.strokes, strokes)
     }
     expectEqual(fixture.language, .russian)
@@ -178,7 +247,7 @@ func layoutRunChecks(table: LayoutTable) throws {
     expectEqual(corrected.state.strokes, entire)
     corrected.option()
     corrected.advance()
-    expectEqual(corrected.text, "existing: " + table.string(entire, in: .russian))
+    expectEqual(corrected.text, "existing: hello привет ")
     expectEqual(corrected.language, .russian)
 
     for next in [" ", "мир"] {
@@ -197,9 +266,9 @@ func layoutRunChecks(table: LayoutTable) throws {
             expectEqual(mixed.selections, 1)
             check(all.isEmpty)
         } else {
-            expectEqual(mixed.text, "existing: " + table.string(all, in: .english))
+            expectEqual(mixed.text, "existing: hello привет vbh")
         }
-        expectEqual(mixed.sent.filter { $0.code == 51 }.count, all.count)
+        expectEqual(mixed.sent.filter { $0.code == 51 }.count, next == " " ? 0 : 3)
     }
 
     let edited = LayoutRunFixture(table: table)
@@ -210,8 +279,8 @@ func layoutRunChecks(table: LayoutTable) throws {
     edited.sent.removeAll()
     edited.option()
     edited.advance()
-    expectEqual(edited.text, "existing: " + table.string(editedStrokes, in: .russian))
-    expectEqual(edited.sent.filter { $0.code == 51 }.count, editedStrokes.count)
+    expectEqual(edited.text, "existing: Ghbdtn, мир")
+    expectEqual(edited.sent.filter { $0.code == 51 }.count, 3)
     check(editedStrokes.contains { $0.shift }, "Shift retained in run")
     check(editedStrokes.contains { $0.code == 49 }, "space retained in run")
     check(editedStrokes.contains { $0.code == 43 }, "punctuation retained in run")
@@ -246,7 +315,7 @@ func layoutRunChecks(table: LayoutTable) throws {
     interrupted.advance()
     expectEqual(interrupted.sent, [LayoutStroke(51)])
     expectEqual(interrupted.state.strokes, [LayoutStroke(0)])
-    check(interrupted.state.manualReplacement(current: interrupted.language) != nil, "cancelled completion preserves newly started run")
+    check(interrupted.state.manualReplacement(current: interrupted.language, table: table) != nil, "cancelled completion preserves newly started run")
 
     let capped = LayoutRunFixture(table: table)
     try capped.type(String(repeating: "a", count: 512))

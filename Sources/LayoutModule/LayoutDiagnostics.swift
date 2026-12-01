@@ -46,7 +46,7 @@ public enum LayoutLogEvent: String, CaseIterable {
     case correctionWatchdog = "correction: cancelled watchdog"
     case optionTap = "option tap"
     case undo = "option: undo autocorrect"
-    case toggle = "option: toggle run"
+    case toggle = "option: toggle word"
     case selection = "option: selection"
     case busy = "option: ignored busy"
     case empty = "option: ignored empty"

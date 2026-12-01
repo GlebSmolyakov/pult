@@ -194,14 +194,16 @@ public struct LayoutReplacement {
     public let word: [LayoutStroke]
     public let target: LayoutLanguage
     public let trailingSpace: Bool
-    public init(word: [LayoutStroke], target: LayoutLanguage, trailingSpace: Bool) {
-        self.word = word; self.target = target; self.trailingSpace = trailingSpace
+    public let tail: [String]
+    public init(word: [LayoutStroke], target: LayoutLanguage, trailingSpace: Bool, tail: [String] = []) {
+        self.word = word; self.target = target; self.trailingSpace = trailingSpace; self.tail = tail
     }
-    @discardableResult public func perform(select: (LayoutLanguage) -> Bool, send: (LayoutStroke) -> Bool) -> Bool {
-        guard !word.isEmpty, word.count <= 512, select(target) else { return false }
-        for _ in 0..<(word.count + (trailingSpace ? 1 : 0)) { if !send(LayoutStroke(51)) { return false } }
+    @discardableResult public func perform(select: (LayoutLanguage) -> Bool, send: (LayoutStroke) -> Bool, sendUnicode: (String) -> Bool = { _ in false }) -> Bool {
+        guard !word.isEmpty, word.count + tail.count <= 512, select(target) else { return false }
+        for _ in 0..<(word.count + tail.count + (trailingSpace ? 1 : 0)) { if !send(LayoutStroke(51)) { return false } }
         for stroke in word { if !send(stroke) { return false } }
         if trailingSpace && !send(LayoutStroke(49)) { return false }
+        for text in tail { if !sendUnicode(text) { return false } }
         return true
     }
 }

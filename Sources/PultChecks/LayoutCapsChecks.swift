@@ -62,18 +62,18 @@ func layoutCapsChecks(table: LayoutTable) throws {
     var state = LayoutTypingState()
     let keys = try require(table.strokes(for: "ghbdtn", in: .english))
     state.modifiersChanged(.maskAlphaShift)
-    for key in keys { state.keyDown(key.code, flags: .maskAlphaShift, table: table) }
+    for key in keys { state.keyDown(key.code, flags: .maskAlphaShift, table: table, language: .english) }
     expectEqual(state.strokes.count, 6)
     check(state.strokes.allSatisfy { $0.capsLock && !$0.shift })
     state.modifiersChanged([])
     expectEqual(state.strokes.count, 6)
     state.modifiersChanged(.maskAlphaShift)
-    let candidate = try require(state.keyDown(49, flags: .maskAlphaShift, table: table))
+    let candidate = try require(state.keyDown(49, flags: .maskAlphaShift, table: table, language: .english))
     expectEqual(candidate.count, 6)
     expectEqual(state.strokes.count, 7)
     check(LayoutDecision.shouldConvert(candidate, current: .english, table: table) { text, language in language == .russian && text == "привет" })
     state.corrected(candidate, from: .english, space: true)
-    let undo = try require(state.manualReplacement(current: .russian))
+    let undo = try require(state.manualReplacement(current: .russian, table: table))
     expectEqual(undo.target, .english)
     expectEqual(undo.word, candidate)
     check(undo.word.allSatisfy { $0.flags == .maskAlphaShift })
@@ -99,8 +99,8 @@ func layoutCapsChecks(table: LayoutTable) throws {
         check(!gesture.flags(.maskAlphaShift))
     }
     for modifier: CGEventFlags in [.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn] {
-        state.keyDown(0, flags: .maskAlphaShift, table: table)
-        state.keyDown(0, flags: [.maskAlphaShift, modifier], table: table)
+        state.keyDown(0, flags: .maskAlphaShift, table: table, language: .english)
+        state.keyDown(0, flags: [.maskAlphaShift, modifier], table: table, language: .english)
         check(state.strokes.isEmpty, "Caps Lock does not disable shortcut reset")
     }
 }

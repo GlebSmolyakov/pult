@@ -48,11 +48,11 @@ func layoutSafetyChecks(table: LayoutTable) throws {
     for key in try require(table.strokes(for: "a--b", in: .english)) { inside.append(LayoutReplayStroke(key)) }
     check(inside.cancelled)
     var state = LayoutTypingState()
-    for key in word { state.keyDown(key.code, flags: key.flags, table: table) }
-    state.keyDown(49, flags: [], table: table)
+    for key in word { state.keyDown(key.code, flags: key.flags, table: table, language: .english) }
+    state.keyDown(49, flags: [], table: table, language: .english)
     state.corrected(word, from: .english, space: true)
-    state.keyDown(49, flags: [], table: table)
-    check(state.manualReplacement(current: .russian) == nil)
+    state.keyDown(49, flags: [], table: table, language: .english)
+    check(state.manualReplacement(current: .russian, table: table) == nil)
     check(!LayoutTypingState.maySubstitute(LayoutStroke(27, shift: true), LayoutStroke(27)))
     check(!LayoutTypingState.maySubstitute(LayoutStroke(27), LayoutStroke(27, shift: true)))
     var logged: [LayoutLogEvent] = []

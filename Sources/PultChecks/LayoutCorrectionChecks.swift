@@ -6,11 +6,11 @@ func layoutCorrectionChecks(table: LayoutTable) throws {
     let question = try require(table.strokes(for: "?", in: .english)).first!
     check(table.isBoundary(question))
     var state = LayoutTypingState()
-    for stroke in word { state.keyDown(stroke.code, flags: stroke.flags, table: table) }
-    expectEqual(state.keyDown(question.code, flags: question.flags, table: table), word)
+    for stroke in word { state.keyDown(stroke.code, flags: stroke.flags, table: table, language: .english) }
+    expectEqual(state.keyDown(question.code, flags: question.flags, table: table, language: .english), word)
     check(state.word.strokes.isEmpty)
     expectEqual(state.strokes, word + [question])
-    check(state.keyDown(49, flags: [], table: table)?.isEmpty == true)
+    check(state.keyDown(49, flags: [], table: table, language: .english)?.isEmpty == true)
     for symbol in ["!", "?", ")"] {
         let stroke = try require(table.strokes(for: symbol, in: .english)).first!
         check(table.isBoundary(stroke))
@@ -74,8 +74,8 @@ func layoutCorrectionChecks(table: LayoutTable) throws {
     var unchanged = LayoutTypingState()
     var visible = "existing: "
     let hello = try require(table.strokes(for: "hello", in: .english))
-    for key in hello { unchanged.keyDown(key.code, flags: key.flags, table: table); visible += table.string([key], in: .english) }
-    let pendingWord = try require(unchanged.keyDown(49, flags: [], table: table))
+    for key in hello { unchanged.keyDown(key.code, flags: key.flags, table: table, language: .english); visible += table.string([key], in: .english) }
+    let pendingWord = try require(unchanged.keyDown(49, flags: [], table: table, language: .english))
     check(!LayoutDecision.shouldConvert(pendingWord, current: .english, table: table) { text, language in text == "hello" && language == .english })
     var queue = LayoutEventQueue<LayoutStroke>()
     let target = LayoutEventTarget(pid: 100, generation: 1)
@@ -84,11 +84,11 @@ func layoutCorrectionChecks(table: LayoutTable) throws {
     if let trigger = batch.trigger { visible += table.string([trigger], in: .english) }
     check(batch.events.isEmpty)
     expectEqual(unchanged.strokes.count, 6)
-    let replacement = try require(unchanged.manualReplacement(current: .english))
+    let replacement = try require(unchanged.manualReplacement(current: .english, table: table))
     check(replacement.perform(select: { _ in true }, send: { stroke in
         if stroke.code == 51 { visible.removeLast() } else { visible += table.string([stroke], in: .russian) }
         return true
-    }))
+    }, sendUnicode: { visible += $0; return true }))
     expectEqual(visible, "existing: руддщ ")
     for selection in [false, true] {
         var held = LayoutEventQueue<UInt16>()
@@ -109,7 +109,7 @@ func layoutCorrectionChecks(table: LayoutTable) throws {
     check(!selectionGate.begin(generation: generation))
     for key in try require(table.strokes(for: "xyz", in: .english)) {
         if selectionGate.cancel(generation: generation) { generation += 1; afterSelection.reset() }
-        afterSelection.keyDown(key.code, flags: key.flags, table: table)
+        afterSelection.keyDown(key.code, flags: key.flags, table: table, language: .english)
     }
     expectEqual(generation, 1)
     expectEqual(table.string(afterSelection.strokes, in: .english), "xyz")

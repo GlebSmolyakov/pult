@@ -314,7 +314,7 @@ public final class LayoutModule {
         else if code == 53 { LayoutDiagnostics.emit(.escape) }
         else if [123, 124, 125, 126, 115, 119, 116, 121, 117].contains(code) { LayoutDiagnostics.emit(.arrow) }
         let overflowed = state.overflowed
-        let word = state.keyDown(code, flags: flags, table: table)
+        let word = state.keyDown(code, flags: flags, table: table, language: language)
         if !overflowed && state.overflowed { LayoutDiagnostics.emit(.limit) }
         if let word, correction == nil {
             guard auto else { LayoutDiagnostics.emit(.autoOff); return true }
@@ -408,7 +408,8 @@ public final class LayoutModule {
         })
     }
     private func manual(language: LayoutLanguage) {
-        guard let replacement = state.manualReplacement(current: language) else { LayoutDiagnostics.emit(.selection); beginSelection(changeCase: false); return }
+        guard let table else { return }
+        guard let replacement = state.manualReplacement(current: language, table: table) else { LayoutDiagnostics.emit(.selection); beginSelection(changeCase: false); return }
         LayoutDiagnostics.emit(state.word.undo == nil ? .toggle : .undo)
         armWatchdog()
         let operation = eventQueue.begin(target: target)
@@ -420,7 +421,7 @@ public final class LayoutModule {
             guard self.pending, operation == self.operation else { return }
             guard token == self.generation, pid != nil, LayoutFrontmost.authorize(pid), LayoutTable.current() == language else { self.invalidate(); return }
             self.manualApplying = true
-            let replaced = self.replace(replacement.word, from: language, trailingSpace: replacement.trailingSpace, target: replacement.target, pid: pid)
+            let replaced = self.replace(replacement, pid: pid)
             guard operation == self.operation, token == self.generation else { return }
             self.manualApplying = false
             if replaced {
@@ -429,12 +430,12 @@ public final class LayoutModule {
             self.finishPending()
         }
     }
-    private func replace(_ word: [LayoutStroke], from language: LayoutLanguage, trailingSpace: Bool, target: LayoutLanguage? = nil, pid: Int32?) -> Bool {
+    private func replace(_ replacement: LayoutReplacement, pid: Int32?) -> Bool {
         guard !IsSecureEventInputEnabled(), let table else { return false }
         let token = generation
         lock.unlock()
         defer { lock.lock() }
-        return LayoutReplacement(word: word, target: target ?? language.other, trailingSpace: trailingSpace).perform(select: { language in
+        return replacement.perform(select: { language in
             lock.lock(); defer { lock.unlock() }
             guard token == generation, !stopped, !IsSecureEventInputEnabled(), LayoutFrontmost.authorize(pid) else { return false }
             expectedSource = language
@@ -445,6 +446,10 @@ public final class LayoutModule {
             lock.lock(); defer { lock.unlock() }
             guard token == generation, !stopped, !IsSecureEventInputEnabled(), LayoutFrontmost.authorize(pid) else { return false }
             return send(stroke.code, flags: stroke.flags, pid: pid)
+        }, sendUnicode: { text in
+            lock.lock(); defer { lock.unlock() }
+            guard token == generation, !stopped, !IsSecureEventInputEnabled(), LayoutFrontmost.authorize(pid) else { return false }
+            return sendUnicode(text, pid: pid)
         })
     }
     private func beginSelection(changeCase: Bool) {
