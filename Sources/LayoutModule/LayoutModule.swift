@@ -5,6 +5,12 @@ import PultCore
 
 public final class LayoutModule {
     public static let eventTag: Int64 = 0x50554C544C4159
+    public static func markOwnEvent(_ event: CGEvent) {
+        event.setIntegerValueField(.eventSourceUserData, value: eventTag)
+    }
+    public static func isOwnEvent(_ event: CGEvent) -> Bool {
+        event.getIntegerValueField(.eventSourceUserData) == eventTag
+    }
     public var onStatusChange: (() -> Void)?
     private let hotkeys: HotkeyCenter
     private let settings: PultSettings
@@ -43,6 +49,7 @@ public final class LayoutModule {
         let candidate: LayoutCandidate
         let token: Int
         let pid: pid_t?
+        var command = false
         var applying = false
         var plan: LayoutCorrection
     }
@@ -227,7 +234,7 @@ public final class LayoutModule {
             if let tap, !stopped { recoverTap(tap) }
             return Unmanaged.passUnretained(event)
         }
-        if event.getIntegerValueField(.eventSourceUserData) == Self.eventTag { return Unmanaged.passUnretained(event) }
+        if Self.isOwnEvent(event) { return Unmanaged.passUnretained(event) }
         updateInactive()
         if IsSecureEventInputEnabled() {
             retainedQueue.cancel()
@@ -277,10 +284,8 @@ public final class LayoutModule {
         }
         let flags = event.flags
         if type == .flagsChanged {
-            if flags.contains(.maskCommand), !state.strokes.isEmpty { LayoutDiagnostics.emit(.command) }
-            else if flags.contains(.maskControl), !state.strokes.isEmpty { LayoutDiagnostics.emit(.control) }
             state.modifiersChanged(flags)
-            if !flags.intersection([.maskCommand, .maskControl, .maskSecondaryFn]).isEmpty { if correction != nil { LayoutDiagnostics.emit(.correctionInput); LayoutDiagnostics.emit(.correctionFailedStale) }; correction = nil }
+            if flags.contains(.maskSecondaryFn) { if correction != nil { LayoutDiagnostics.emit(.correctionInput); LayoutDiagnostics.emit(.correctionFailedStale) }; correction = nil }
             let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
             if option.flags(flags, keyCode: code) {
                 LayoutDiagnostics.emit(.optionTap)
@@ -295,7 +300,7 @@ public final class LayoutModule {
         guard type == .keyDown else { invalidate(reason: .click); return true }
         let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let stroke = LayoutStroke(code, flags: flags)
-        if state.maySubstitute(stroke) {
+        if flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty, state.maySubstitute(stroke) {
             LayoutDiagnostics.emit(.substitution)
             if correction != nil { LayoutDiagnostics.emit(.correctionSubstitution); LayoutDiagnostics.emit(.correctionFailedStale); correction = nil }
             state.reset()
@@ -318,16 +323,18 @@ public final class LayoutModule {
         else if code == 53 { LayoutDiagnostics.emit(.escape) }
         else if [123, 124, 125, 126, 115, 119, 116, 121, 117].contains(code) { LayoutDiagnostics.emit(.arrow) }
         let overflowed = state.overflowed
+        let command = state.commandPrefix(code, flags: flags, table: table, language: language, auto: auto, excluded: excludedIDs.contains(LayoutFrontmost.shared.bundleID ?? ""), secure: false)
         let word = state.keyDown(code, flags: flags, table: table, language: language, literal: literal)
         if !overflowed && state.overflowed { LayoutDiagnostics.emit(.limit) }
-        if let word, correction == nil {
+        if let word = command ?? word, correction == nil {
             guard auto else { LayoutDiagnostics.emit(.autoOff); return true }
             guard !excludedIDs.contains(LayoutFrontmost.shared.bundleID ?? "") else { LayoutDiagnostics.emit(.excluded); return true }
-            guard dictionaries.count == 2 else { LayoutDiagnostics.emit(.noDictionaries); return true }
-            guard let candidate = LayoutDecision.candidate(word, current: language, table: table) else { LayoutDiagnostics.emit(.ineligible); return true }
+            guard command != nil || dictionaries.count == 2 else { LayoutDiagnostics.emit(.noDictionaries); return true }
+            let commandCandidate = command.map { _ in LayoutCandidate(original: table.string([stroke], in: language), alternate: table.string([stroke], in: language.other), language: language) }
+            guard let candidate = commandCandidate ?? LayoutDecision.candidate(word, current: language, table: table) else { LayoutDiagnostics.emit(.ineligible); return true }
             if let trigger = event.copy() {
-                let boundary = LayoutReplayStroke(stroke, text: table.isBoundary(stroke) ? (literal ?? table.string([stroke], in: language)) : nil)
-                let job = PendingCorrection(candidate: candidate, token: generation, pid: LayoutFrontmost.shared.pid, plan: LayoutCorrection(word: word, boundary: boundary, now: ProcessInfo.processInfo.systemUptime))
+                let boundary = LayoutReplayStroke(stroke, text: command != nil ? table.string([stroke], in: language.other) : (table.isBoundary(stroke) ? (literal ?? table.string([stroke], in: language)) : nil))
+                let job = PendingCorrection(candidate: candidate, token: generation, pid: LayoutFrontmost.shared.pid, command: command != nil, plan: LayoutCorrection(word: word, boundary: boundary, now: ProcessInfo.processInfo.systemUptime))
                 armWatchdog()
                 correction = job
                 let operation = eventQueue.begin(target: target, trigger: trigger)
@@ -361,7 +368,7 @@ public final class LayoutModule {
         guard let job = correction, job.id == id else { LayoutDiagnostics.emit(.correctionFailedStale); lock.unlock(); return }
         lock.unlock()
         var answers: [LayoutLanguage: Bool] = [:]
-        let should = job.candidate.shouldConvert { [self] text, language in
+        let should = job.command || job.candidate.shouldConvert { [self] text, language in
             let known = dictionaryCache.known(text, language: language) {
                 guard let dictionary = dictionaries[language] else { return false }
                 return NSSpellChecker.shared.checkSpelling(of: text, startingAt: 0, language: dictionary, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
@@ -394,7 +401,7 @@ public final class LayoutModule {
         correction = nil
         LayoutDiagnostics.emit(failure?.correctionEvent ?? .applied)
         if replaced {
-            if active.plan.tail.isEmpty { state.corrected(active.plan.word, from: active.candidate.language, space: active.plan.boundary.stroke.code == 49) }
+            if let table { state.correctionCompleted(active.plan, from: active.candidate.language, table: table, command: active.command) }
         } else { state.reset() }
         let recipient = eventQueue.target
         if let trigger = eventQueue.takeTrigger(operation: operation, current: target), recipient == target {
@@ -439,7 +446,8 @@ public final class LayoutModule {
         return replaced ? nil : (failure ?? .stale)
     }
     private func manual(language: LayoutLanguage) {
-        guard let table else { LayoutDiagnostics.emit(.toggleFailedLayout); return }
+        let bundleID = LayoutFrontmost.shared.bundleID
+        guard let table else { LayoutDiagnostics.emitOutcome(.toggleFailedLayout, counts: LayoutReplayCounts(), bundleID: bundleID); return }
         guard let replacement = state.manualReplacement(current: language, table: table) else { LayoutDiagnostics.emit(.selection); beginSelection(changeCase: false); return }
         LayoutDiagnostics.emit(state.word.undo == nil ? .toggle : .undo)
         armWatchdog()
@@ -447,32 +455,33 @@ public final class LayoutModule {
         let token = generation
         let pid = LayoutFrontmost.currentPID
         DispatchQueue.main.async { [weak self] in
-            guard let self else { LayoutDiagnostics.emit(.toggleFailedStale); return }
+            var counts = LayoutReplayCounts()
+            guard let self else { LayoutDiagnostics.emitOutcome(.toggleFailedStale, counts: counts, bundleID: bundleID); return }
             self.lock.lock(); defer { self.lock.unlock() }
             guard self.pending, operation == self.operation else {
-                LayoutDiagnostics.emit((self.replayFailure(token: token, pid: pid, language: language) ?? .stale).toggleEvent)
+                LayoutDiagnostics.emitOutcome((self.replayFailure(token: token, pid: pid, language: language) ?? .stale).toggleEvent, counts: counts, bundleID: bundleID)
                 return
             }
             if let failure = self.replayFailure(token: token, pid: pid, language: language) {
-                LayoutDiagnostics.emit(failure.toggleEvent)
+                LayoutDiagnostics.emitOutcome(failure.toggleEvent, counts: counts, bundleID: bundleID)
                 self.invalidate()
                 return
             }
             self.manualApplying = true
-            let failure = self.replace(replacement, pid: pid, source: language) ?? self.replayFailure(token: token, pid: pid, language: replacement.target)
+            let failure = self.replace(replacement, pid: pid, source: language, counts: &counts) ?? self.replayFailure(token: token, pid: pid, language: replacement.target)
             guard operation == self.operation, token == self.generation else {
-                LayoutDiagnostics.emit((failure ?? self.replayFailure(token: token, pid: pid, language: replacement.target) ?? .stale).toggleEvent)
+                LayoutDiagnostics.emitOutcome((failure ?? self.replayFailure(token: token, pid: pid, language: replacement.target) ?? .stale).toggleEvent, counts: counts, bundleID: bundleID)
                 return
             }
             self.manualApplying = false
-            LayoutDiagnostics.emit(failure?.toggleEvent ?? .toggleApplied)
+            LayoutDiagnostics.emitOutcome(failure?.toggleEvent ?? .toggleApplied, counts: counts, bundleID: bundleID)
             if failure == nil {
-                self.state.manualCompleted()
+                self.state.manualCompleted(replacement, table: table)
             } else { self.state.reset() }
             self.finishPending(retyping: failure == nil ? replacement.target : nil, source: language)
         }
     }
-    private func replace(_ replacement: LayoutReplacement, pid: Int32?, source: LayoutLanguage) -> LayoutReplayFailure? {
+    private func replace(_ replacement: LayoutReplacement, pid: Int32?, source: LayoutLanguage, counts: inout LayoutReplayCounts) -> LayoutReplayFailure? {
         guard let table else { return .layout }
         let token = generation
         var failure: LayoutReplayFailure?
@@ -490,14 +499,14 @@ public final class LayoutModule {
             lock.lock(); defer { lock.unlock() }
             failure = replayFailure(token: token, pid: pid, language: replacement.target)
             guard failure == nil else { return false }
-            let sent = send(stroke.code, flags: stroke.flags, pid: pid)
+            let sent = send(stroke.code, flags: stroke.flags, pid: pid, posted: { counts.posted(code: $0, text: $1) })
             if !sent { failure = replayFailure(token: token, pid: pid, language: replacement.target) ?? .send }
             return sent
         }, sendText: { stroke, text in
             lock.lock(); defer { lock.unlock() }
             failure = replayFailure(token: token, pid: pid, language: replacement.target)
             guard failure == nil else { return false }
-            let sent = send(stroke.code, flags: stroke.flags, text: text, pid: pid)
+            let sent = send(stroke.code, flags: stroke.flags, text: text, pid: pid, posted: { counts.posted(code: $0, text: $1) })
             if !sent { failure = replayFailure(token: token, pid: pid, language: replacement.target) ?? .send }
             return sent
         })
@@ -657,17 +666,18 @@ public final class LayoutModule {
 
     @discardableResult private func post(_ event: CGEvent, pid: pid_t?) -> Bool {
         guard Thread.isMainThread, let pid, !IsSecureEventInputEnabled(), LayoutFrontmost.currentPID == pid else { return false }
-        event.setIntegerValueField(.eventSourceUserData, value: Self.eventTag)
+        Self.markOwnEvent(event)
         event.post(tap: .cgSessionEventTap)
         return true
     }
-    @discardableResult private func send(_ code: UInt16, flags: CGEventFlags = [], text: String? = nil, pid: pid_t?) -> Bool {
+    @discardableResult private func send(_ code: UInt16, flags: CGEventFlags = [], text: String? = nil, pid: pid_t?, posted: (UInt16, String?) -> Void = { _, _ in }) -> Bool {
         let recipient = pid
         for down in [true, false] {
             guard LayoutFrontmost.authorize(pid) else { return false }
             guard let event = LayoutReplayStroke(LayoutStroke(code, flags: flags), text: text).event(keyDown: down) else { return false }
             event.flags = flags
             if !post(event, pid: recipient) { return false }
+            if down { posted(code, text) }
         }
         return true
     }

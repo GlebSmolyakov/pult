@@ -196,10 +196,12 @@ public enum LayoutInputAdmission: Equatable {
     }
     public static func action(type: CGEventType, code: UInt16, flags: CGEventFlags = [], busy: Bool, selection: Bool, correction: Bool = false) -> Self {
         if busy, type == .flagsChanged {
+            if !selection, [54, 55, 59, 62].contains(code) { return .normal }
             return isModifierRelease(code: code, flags: flags) ? .passRelease : .cancelOperation
         }
         if busy, !correction, type == .keyUp { return .passRelease }
         if selection, type == .keyDown || LayoutMouseGesture.cancelsPending(type) { return .cancelSelection }
+        if busy, type == .keyDown, !flags.intersection([.maskCommand, .maskControl]).isEmpty { return .cancelOperation }
         if busy, !correction, type == .keyDown { return .cancelOperation }
         return .normal
     }

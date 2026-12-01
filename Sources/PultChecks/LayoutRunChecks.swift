@@ -50,9 +50,51 @@ private final class LayoutRunFixture {
             })
             guard token == generation else { return }
             if replaced {
-                state.manualCompleted()
+                state.manualCompleted(replacement, table: table)
             } else { state.reset() }
         }
+    }
+    @discardableResult func commandLetter(_ letter: String, late: Bool = false, tail: String = "") throws -> LayoutCorrection {
+        let source = language
+        let initialCount = state.strokes.count
+        let stroke = try require(table.strokes(for: letter, in: source)?.first)
+        let prefix = try require(state.commandPrefix(stroke.code, flags: stroke.flags, table: table, language: source, auto: true, excluded: false, secure: false))
+        state.keyDown(stroke.code, flags: stroke.flags, table: table, language: source)
+        var plan = LayoutCorrection(word: prefix, boundary: LayoutReplayStroke(stroke, text: table.string([stroke], in: source.other)), now: 0)
+        var queue = LayoutEventQueue<LayoutReplayStroke>()
+        let target = LayoutEventTarget(pid: 1, generation: 0)
+        let operation = queue.begin(target: target, trigger: LayoutReplayStroke(stroke))
+        let keys = try require(table.strokes(for: tail, in: source))
+        if late {
+            check(plan.release(now: 0.04))
+            let released = try require(queue.takeTrigger(operation: operation, current: target))
+            _ = send(released.stroke)
+            expectEqual(queue.finish(operation: operation, current: target)?.count, 0)
+            for key in keys {
+                state.keyDown(key.code, flags: key.flags, table: table, language: source)
+                _ = send(key)
+                plan.append(LayoutReplayStroke(key))
+            }
+        } else {
+            for key in keys { check(queue.append(LayoutReplayStroke(key))) }
+        }
+        check(plan.perform(table: table, target: source.other, select: { self.language = source.other; return true }, send: { item in
+            if let text = item.text { return self.sendText(item.stroke, text) }
+            return self.send(item.stroke)
+        }))
+        state.correctionCompleted(plan, from: source, table: table, command: true)
+        if !late {
+            let trigger = try require(queue.takeTrigger(operation: operation, current: target))
+            _ = sendText(trigger.stroke, try require(plan.boundary.text))
+            let events = try require(queue.finish(operation: operation, current: target))
+            for item in events {
+                state.keyDown(item.stroke.code, flags: item.stroke.flags, table: table, language: language)
+                _ = sendText(item.stroke, table.string([item.stroke], in: language))
+            }
+        }
+        check(!queue.isPending)
+        expectEqual(state.strokes.count, initialCount + 1 + keys.count)
+        return plan
     }
     func advance() {
         let pending = jobs
@@ -63,7 +105,223 @@ private final class LayoutRunFixture {
 }
 
 func layoutRunChecks(table: LayoutTable) throws {
+    for late in [false, true] {
+        for (letter, converted) in [("ф", "a"), ("т", "n"), ("Ф", "A"), ("б", ",")] {
+            let command = LayoutRunFixture(table: table)
+            command.language = .russian
+            try command.type(".")
+            let plan = try command.commandLetter(letter, late: late)
+            expectEqual(plan.deletionCount, late ? 2 : 1)
+            expectEqual(command.text, "existing: /" + converted)
+            expectEqual(command.language, .english)
+            command.option()
+            command.advance()
+            expectEqual(command.text, "existing: ." + letter)
+            expectEqual(command.language, .russian)
+        }
+        let fast = LayoutRunFixture(table: table)
+        fast.language = .russian
+        try fast.type(".")
+        _ = try fast.commandLetter("ф", late: late, tail: "кс")
+        expectEqual(fast.text, "existing: /arc")
+        expectEqual(fast.language, .english)
+        try fast.type("h")
+        expectEqual(fast.text, "existing: /arch")
+        let continued = try require(fast.type(" "))
+        expectEqual(LayoutDecision.candidate(continued, current: .english, table: table)?.original, "arch")
+        let correctedPrefix = LayoutRunFixture(table: table)
+        correctedPrefix.language = .russian
+        try correctedPrefix.type("раньше .")
+        _ = try correctedPrefix.commandLetter("ф", late: late)
+        correctedPrefix.state.keyDown(51, flags: [], table: table, language: .english)
+        _ = correctedPrefix.send(LayoutStroke(51))
+        try correctedPrefix.type(" ")
+        correctedPrefix.option()
+        correctedPrefix.advance()
+        expectEqual(correctedPrefix.text, "existing: раньше / ")
+    }
+    let russianA = try require(table.strokes(for: "ф", in: .russian)?.first)
+    for prefix in [".", "текст ."] {
+        let fixture = LayoutRunFixture(table: table)
+        fixture.language = .russian
+        try fixture.type(prefix)
+        check(fixture.state.commandPrefix(russianA.code, flags: [], table: table, language: .russian, auto: true, excluded: false, secure: false) != nil)
+    }
+    for flags: CGEventFlags in [[], .maskShift] {
+        let newline = LayoutRunFixture(table: table)
+        newline.language = .russian
+        try newline.type("текст")
+        newline.state.keyDown(36, flags: flags, table: table, language: .russian)
+        _ = newline.send(LayoutStroke(36, flags: flags))
+        try newline.type(".")
+        _ = try newline.commandLetter("ф")
+        expectEqual(newline.text, "existing: текст\r/a")
+    }
+    for typed in ["...так", "т.е.", "слово.ф", "..ф", ".1ф"] {
+        let fixture = LayoutRunFixture(table: table)
+        fixture.language = .russian
+        for key in try require(table.strokes(for: typed, in: .russian)) {
+            check(fixture.state.commandPrefix(key.code, flags: key.flags, table: table, language: .russian, auto: true, excluded: false, secure: false) == nil)
+            fixture.state.keyDown(key.code, flags: key.flags, table: table, language: .russian)
+            _ = fixture.send(key)
+        }
+        expectEqual(fixture.text, "existing: " + typed)
+        expectEqual(fixture.language, .russian)
+    }
+    for interrupted in [".1", ". ", ".."] {
+        let edited = LayoutRunFixture(table: table)
+        edited.language = .russian
+        try edited.type(interrupted)
+        edited.state.keyDown(51, flags: [], table: table, language: .russian)
+        _ = edited.send(LayoutStroke(51))
+        check(edited.state.commandPrefix(russianA.code, flags: [], table: table, language: .russian, auto: true, excluded: false, secure: false) == nil)
+        try edited.type("ф")
+        expectEqual(edited.text, "existing: .ф")
+    }
+    let gated = LayoutRunFixture(table: table)
+    gated.language = .russian
+    try gated.type(".")
+    for (auto, excluded, secure) in [(false, false, false), (true, true, false), (true, false, true)] {
+        check(gated.state.commandPrefix(russianA.code, flags: [], table: table, language: .russian, auto: auto, excluded: excluded, secure: secure) == nil)
+    }
+    for flag: CGEventFlags in [.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn] {
+        check(gated.state.commandPrefix(russianA.code, flags: flag, table: table, language: .russian, auto: true, excluded: false, secure: false) == nil)
+    }
+    check(gated.state.commandPrefix(russianA.code, flags: [], table: table, language: .english, auto: true, excluded: false, secure: false) == nil)
+    _ = try gated.type("ф")
+    expectEqual(gated.text, "existing: .ф")
+
+    for typed in ["раньше .", "раньше .фкс"] {
+        let literalTail = LayoutRunFixture(table: table)
+        literalTail.language = .russian
+        try literalTail.type(typed)
+        literalTail.option()
+        literalTail.advance()
+        if typed.hasSuffix("фкс") {
+            for _ in 0..<3 {
+                literalTail.state.keyDown(51, flags: [], table: table, language: literalTail.language)
+                _ = literalTail.send(LayoutStroke(51))
+            }
+        }
+        try literalTail.type(" ")
+        literalTail.option()
+        literalTail.advance()
+        expectEqual(literalTail.text, "existing: раньше / ")
+    }
+    for (typed, converted) in [
+        (".", "/"), (".,", "/?"), ("раньше .", "раньше /"),
+        (".фкс", "/arc"), ("\"ьутешщт", "@mention"),
+        ("№фи", "#ab"), (";фи", "$ab"), (":фи", "^ab"), ("?фи", "&ab"),
+        (".,фи, ", "/?ab, ")
+    ] {
+        let fixture = LayoutRunFixture(table: table)
+        fixture.language = .russian
+        try fixture.type(typed)
+        fixture.receiverLanguage = .russian
+        for expected in [converted, typed, converted, typed] {
+            fixture.option()
+            fixture.advance()
+            expectEqual(fixture.text, "existing: " + expected)
+        }
+        expectEqual(fixture.selections, 0)
+    }
+    let betweenWords = LayoutRunFixture(table: table)
+    try betweenWords.type("hello?ghbdtn")
+    for expected in ["hello?привет", "hello?ghbdtn"] {
+        betweenWords.option()
+        betweenWords.advance()
+        expectEqual(betweenWords.text, "existing: " + expected)
+    }
+    for (typed, converted, source, known): (String, String, LayoutLanguage, String) in [
+        (".куыгккусе ", "/resurrect ", .russian, "resurrect"),
+        (".фкс ", "/arc ", .russian, "arc"),
+        ("\"ьутешщт ", "@mention ", .russian, "mention"),
+        (".ф ", "/a ", .russian, "a"),
+        (".и ", ".и ", .russian, "b"),
+        ("?e ", ",у ", .english, "у"),
+        ("hello?ghbdtn ", "hello?привет ", .english, "привет")
+    ] {
+        for late in [false, true] {
+            let fixture = LayoutRunFixture(table: table)
+            fixture.language = source
+            try fixture.type(String(typed.dropLast()))
+            let candidateWord = try require(fixture.type(" "))
+            let candidate = LayoutDecision.candidate(candidateWord, current: source, table: table)
+            check(candidate != nil)
+            expectEqual(candidate?.alternate, known)
+            if candidate?.shouldConvert(known: { text, language in text == known && language == source.other }) == true {
+                var plan = LayoutCorrection(word: candidateWord, boundary: LayoutReplayStroke(LayoutStroke(49)), now: 0)
+                if late { check(plan.release(now: 0.04)) }
+                else { fixture.text.removeLast() }
+                check(plan.perform(table: table, target: source.other, select: { fixture.language = source.other; return true }, send: { item in
+                    if let text = item.text { return fixture.sendText(item.stroke, text) }
+                    return fixture.send(item.stroke)
+                }))
+                if !late { _ = fixture.send(LayoutStroke(49)) }
+                fixture.state.correctionCompleted(plan, from: source, table: table)
+                expectEqual(fixture.text, "existing: " + converted)
+                fixture.option()
+                fixture.advance()
+                expectEqual(fixture.text, "existing: " + typed)
+            } else { expectEqual(fixture.text, "existing: " + converted) }
+        }
+    }
+    for late in [false, true] {
+        let automaticLiteral = LayoutRunFixture(table: table)
+        automaticLiteral.language = .russian
+        try automaticLiteral.type("раньше .фкс")
+        let convertedWord = try require(automaticLiteral.type(" "))
+        var plan = LayoutCorrection(word: convertedWord, boundary: LayoutReplayStroke(LayoutStroke(49)), now: 0)
+        if late { check(plan.release(now: 0.04)) }
+        else { automaticLiteral.text.removeLast() }
+        check(plan.perform(table: table, target: .english, select: { automaticLiteral.language = .english; return true }, send: { item in
+            if let text = item.text { return automaticLiteral.sendText(item.stroke, text) }
+            return automaticLiteral.send(item.stroke)
+        }))
+        if !late { _ = automaticLiteral.send(LayoutStroke(49)) }
+        automaticLiteral.state.correctionCompleted(plan, from: .russian, table: table)
+        for _ in 0..<4 {
+            automaticLiteral.state.keyDown(51, flags: [], table: table, language: .english)
+            _ = automaticLiteral.send(LayoutStroke(51))
+        }
+        try automaticLiteral.type(" ")
+        automaticLiteral.option()
+        automaticLiteral.advance()
+        expectEqual(automaticLiteral.text, "existing: раньше / ")
+    }
+    let trailingQuestion = LayoutRunFixture(table: table)
+    try trailingQuestion.type("Hjv")
+    let questionWord = try require(trailingQuestion.type("?"))
+    check(LayoutDecision.shouldConvert(questionWord, current: .english, table: table) { text, language in text == "ром" && language == .russian })
+    try trailingQuestion.type(" ")
+    let question = try require(table.strokes(for: "?", in: .english)).first!
+    var questionPlan = LayoutCorrection(word: questionWord, boundary: LayoutReplayStroke(question, text: "?"), now: 0)
+    check(questionPlan.release(now: 0.04))
+    questionPlan.append(LayoutReplayStroke(LayoutStroke(49)))
+    check(questionPlan.perform(table: table, target: .russian, select: { trailingQuestion.language = .russian; return true }, send: { item in
+        if let text = item.text { return trailingQuestion.sendText(item.stroke, text) }
+        return trailingQuestion.send(item.stroke)
+    }))
+    expectEqual(trailingQuestion.text, "existing: Ром? ")
+    let pasteFixture = LayoutRunFixture(table: table)
+    try pasteFixture.type("a")
+    let paste = try require(CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true))
+    paste.flags = .maskCommand
+    paste.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(ProcessInfo.processInfo.processIdentifier))
+    paste.setIntegerValueField(.eventSourceUserData, value: 0)
+    check(!LayoutModule.isOwnEvent(paste))
+    if !LayoutModule.isOwnEvent(paste) {
+        pasteFixture.state.keyDown(9, flags: paste.flags, table: table, language: pasteFixture.language)
+    }
+    pasteFixture.text += "inserted snippet"
+    let pastedText = pasteFixture.text
+    check(pasteFixture.state.strokes.isEmpty)
+    pasteFixture.option()
+    pasteFixture.advance()
+    expectEqual(pasteFixture.text, pastedText)
+    expectEqual(pasteFixture.selections, 1)
     for (typed, converted, deletions, tail): (String, String, Int, [String]) in [
+        ("у меня большой текст с фи ", "у меня большой текст с ab ", 3, [" "]),
         ("у меня потребность в проведении фи ", "у меня потребность в проведении ab ", 3, [" "]),
         ("фи, ", "ab, ", 4, [",", " "]),
         ("фи123! ", "ab123! ", 7, ["1", "2", "3", "!", " "])
@@ -87,6 +345,29 @@ func layoutRunChecks(table: LayoutTable) throws {
         }
         expectEqual(fixture.selections, 0)
     }
+    for modifier: CGEventFlags in [.maskCommand, .maskControl] {
+        let fixture = LayoutRunFixture(table: table)
+        fixture.language = .russian
+        try fixture.type("у меня большой текст с фи ")
+        let strokes = fixture.state.strokes
+        fixture.state.modifiersChanged(modifier)
+        fixture.state.modifiersChanged([])
+        expectEqual(fixture.state.strokes, strokes)
+        fixture.option()
+        fixture.advance()
+        expectEqual(fixture.text, "existing: у меня большой текст с ab ")
+        fixture.option()
+        fixture.advance()
+        expectEqual(fixture.text, "existing: у меня большой текст с фи ")
+        expectEqual(fixture.selections, 0)
+        for code: UInt16 in [8, 9] {
+            fixture.state.keyDown(code, flags: modifier, table: table, language: fixture.language)
+            fixture.option()
+            fixture.advance()
+            check(fixture.state.strokes.isEmpty)
+        }
+        expectEqual(fixture.selections, 2)
+    }
     for typed in [" ", ",!?123 "] {
         let fixture = LayoutRunFixture(table: table)
         fixture.language = .russian
@@ -108,7 +389,7 @@ func layoutRunChecks(table: LayoutTable) throws {
     try extendedTail.type("@")
     extendedTail.option()
     extendedTail.advance()
-    expectEqual(extendedTail.text, "existing: фи, @")
+    expectEqual(extendedTail.text, "existing: ab, \"")
     extendedTail.option()
     extendedTail.advance()
     expectEqual(extendedTail.text, "existing: ab, @")

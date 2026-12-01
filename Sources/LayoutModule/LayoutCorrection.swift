@@ -49,6 +49,7 @@ public struct LayoutReplayStroke: Equatable {
             let characters = Array(text.utf16)
             event.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
         }
+        LayoutModule.markOwnEvent(event)
         return event
     }
 }

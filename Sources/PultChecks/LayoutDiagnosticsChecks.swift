@@ -3,6 +3,17 @@ import LayoutModule
 
 func layoutDiagnosticsChecks() {
     expectEqual(LayoutLogEvent.toggle.rawValue, "option: toggle word")
+    var counts = LayoutReplayCounts()
+    for _ in 0..<3 { counts.posted(code: 51, text: nil) }
+    counts.posted(code: 0, text: "a")
+    counts.posted(code: 11, text: "b")
+    counts.posted(code: 49, text: " ")
+    expectEqual(counts.deletions, 3)
+    expectEqual(counts.characters, 3)
+    counts.posted(code: 49, text: nil)
+    expectEqual(counts.characters, 4)
+    counts.posted(code: 0, text: "👩🏽‍💻")
+    expectEqual(counts.characters, 5)
     var diagnostics = LayoutDiagnostics()
     var logged: [LayoutLogEvent] = []
     for _ in 0..<20 { diagnostics.updateInactive(.secure) { logged.append($0) } }

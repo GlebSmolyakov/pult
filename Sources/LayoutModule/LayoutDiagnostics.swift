@@ -89,10 +89,23 @@ public struct LayoutDiagnostics {
     public static func emit(_ event: LayoutLogEvent) {
         logger.notice("\(event.rawValue, privacy: .public)")
     }
+    public static func emitOutcome(_ event: LayoutLogEvent, counts: LayoutReplayCounts, bundleID: String?) {
+        logger.notice("\(event.rawValue, privacy: .public) deletions=\(counts.deletions, privacy: .public) characters=\(counts.characters, privacy: .public) bundle=\(bundleID ?? "unknown", privacy: .public)")
+    }
     public mutating func updateInactive(_ reason: LayoutLogEvent?, report: (LayoutLogEvent) -> Void = Self.emit) {
         guard inactive != reason else { return }
         inactive = reason
         if let reason { report(reason) }
+    }
+}
+
+public struct LayoutReplayCounts: Equatable {
+    public private(set) var deletions = 0
+    public private(set) var characters = 0
+    public init() {}
+    public mutating func posted(code: UInt16, text: String?) {
+        if code == 51 { deletions += 1 }
+        else { characters += text?.count ?? 1 }
     }
 }
 

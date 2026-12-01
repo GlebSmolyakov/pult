@@ -172,9 +172,10 @@ public enum LayoutDecision {
         return candidate.shouldConvert(known: known)
     }
     public static func candidate(_ strokes: [LayoutStroke], current: LayoutLanguage, table: LayoutTable) -> LayoutCandidate? {
-        guard !strokes.isEmpty, strokes.count <= 64 else { return nil }
-        let original = table.string(strokes, in: current)
-        let alternate = table.string(strokes, in: current.other)
+        let word = Array(strokes.drop(while: { table.isBoundary($0) }))
+        guard !word.isEmpty, word.count <= 64, strokes.count < 512 else { return nil }
+        let original = table.string(word, in: current)
+        let alternate = table.string(word, in: current.other)
         guard eligible(original), eligible(alternate), alternate.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) }) else { return nil }
         return LayoutCandidate(original: original.lowercased(), alternate: alternate.lowercased(), language: current)
     }
@@ -194,7 +195,7 @@ public enum LayoutDecision {
 public struct LayoutWordState {
     public private(set) var strokes: [LayoutStroke] = []
     public private(set) var blocked = false
-    public private(set) var undo: (strokes: [LayoutStroke], language: LayoutLanguage)?
+    public private(set) var undo: (strokes: [LayoutStroke], language: LayoutLanguage, space: Bool)?
     public init() {}
     public mutating func append(_ stroke: LayoutStroke, letter: Bool) {
         undo = nil
@@ -206,7 +207,12 @@ public struct LayoutWordState {
     public mutating func reset() { strokes.removeAll(); blocked = false; undo = nil }
     public mutating func corrected(_ word: [LayoutStroke], from language: LayoutLanguage, space: Bool) {
         reset()
-        if space { undo = (word, language) }
+        if space { undo = (word, language, space) }
+    }
+    public mutating func commandCorrected(_ prefix: [LayoutStroke], letter: LayoutStroke, from language: LayoutLanguage) {
+        reset()
+        strokes = [letter]
+        undo = (prefix + [letter], language, false)
     }
     public enum ManualAction: Equatable { case undo, word, selection }
     public var manualAction: ManualAction { undo != nil ? .undo : (!strokes.isEmpty ? .word : .selection) }
@@ -252,7 +258,7 @@ public struct LayoutReplacement {
 
 public extension LayoutWordState {
     func manualReplacement(current: LayoutLanguage) -> LayoutReplacement? {
-        if let undo { return LayoutReplacement(word: undo.strokes, target: undo.language, trailingSpace: true) }
+        if let undo { return LayoutReplacement(word: undo.strokes, target: undo.language, trailingSpace: undo.space) }
         if !strokes.isEmpty { return LayoutReplacement(word: strokes, target: current.other, trailingSpace: false) }
         return nil
     }

@@ -47,7 +47,7 @@ func layoutUnicodeChecks(table: LayoutTable) throws {
                     return true
                 }))
                 expectEqual(received, word)
-                state.manualCompleted()
+                state.manualCompleted(replacement, table: table)
                 expectEqual(visible, "left " + (keycodeOnly ? original : result))
             }
             expectEqual(language, .english)
@@ -56,6 +56,7 @@ func layoutUnicodeChecks(table: LayoutTable) throws {
             let text = table.string([stroke], in: .russian)
             for down in [true, false] {
                 let event = try require(LayoutReplayStroke(stroke, text: text).event(keyDown: down))
+                expectEqual(event.getIntegerValueField(.eventSourceUserData), LayoutModule.eventTag)
                 expectEqual(event.type, down ? .keyDown : .keyUp)
                 expectEqual(event.getIntegerValueField(.keyboardEventKeycode), Int64(stroke.code))
                 expectEqual(LayoutStroke(stroke.code, flags: event.flags), stroke)
