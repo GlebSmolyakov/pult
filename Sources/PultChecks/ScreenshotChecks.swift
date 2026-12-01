@@ -140,7 +140,8 @@ private func shotPixel(_ rep: NSBitmapImageRep, x: Int, y: Int) -> [UInt8] {
         prepareCalls += 1
         if prepareFails { throw CheckFailure() }
         return Data([1, 2, 3])
-    }, copy: { data in
+    }, copy: { data, transient in
+        check(!transient)
         copyCalls += 1; expectEqual(data, Data([1, 2, 3])); return copySucceeds
     }, changeCount: { copyCalls }, contains: { _ in true })
     session.onHide = { hidden += 1 }
@@ -198,6 +199,7 @@ private func shotPixel(_ rep: NSBitmapImageRep, x: Int, y: Int) -> [UInt8] {
     session.suspend(reason: .displayDisconnected)
     check(!session.isOpen); expectEqual(closed, [false, true, false])
     try screenshotModalChecks(image: original)
+    try screenshotToolbarAndHistoryChecks(image: original)
     let history = ShotHistory(state)
     expectEqual(history.nextNumber, 1)
     var next = state

@@ -8,7 +8,8 @@ import ScreenshotModule
     let session = ShotSession(prepare: {
         check(sessionHiddenBeforeCopy || !requiresHide)
         return Data([7])
-    }, copy: { data in
+    }, copy: { data, transient in
+        check(!transient)
         expectEqual(data, Data([7])); copies += 1; return copySucceeds
     }, changeCount: { copies }, contains: { _ in true })
     session.onReactivate = { attempts.append($0); sessionHiddenBeforeCopy = false }
@@ -160,7 +161,7 @@ import ScreenshotModule
         switch action {
         case .done:
             let toolbar = try require(editor.subviews.first)
-            let button = try require(toolbar.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Готово" })
+            let button = try require(toolbar.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Скопировать ⌃C" })
             button.performClick(nil)
         case .outside:
             let event = try require(NSEvent.mouseEvent(with: .leftMouseDown, location: CGPoint(x: 90, y: 70), modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))

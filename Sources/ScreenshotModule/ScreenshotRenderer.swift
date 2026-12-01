@@ -71,9 +71,10 @@ public enum ShotRenderer {
         guard let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { throw ShotError.image }
         return data
     }
-    @MainActor public static func pasteboardItem(png: Data) -> NSPasteboardItem {
+    @MainActor public static func pasteboardItem(png: Data, transient: Bool = false) -> NSPasteboardItem {
         let item = NSPasteboardItem()
         item.setData(png, forType: .png)
+        if transient { item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType")) }
         return item
     }
     @MainActor public static func drawAnnotations(_ annotations: [ShotAnnotation]) {

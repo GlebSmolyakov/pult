@@ -26,6 +26,25 @@ import AppKit
 }
 
 @MainActor public enum ScreenshotFrames {
+    public static func renderToolbar(to folder: URL, appearance: NSAppearance) throws {
+        let size = CGSize(width: 720, height: 300)
+        let canvas = ShotMailCanvas(frame: CGRect(origin: .zero, size: size))
+        canvas.appearance = appearance
+        guard let sourceRep = canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds) else { throw ShotError.image }
+        appearance.performAsCurrentDrawingAppearance { canvas.cacheDisplay(in: canvas.bounds, to: sourceRep) }
+        guard let source = sourceRep.cgImage else { throw ShotError.image }
+        let editor = ShotEditorView(image: source, size: size, scale: 1, state: ShotState(selection: CGRect(x: 50, y: 150, width: 620, height: 100)))
+        editor.appearance = appearance
+        editor.tool = .blur
+        guard let toolbar = editor.subviews.first,
+              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(ShotToolbarStyle.size.width * 2), pixelsHigh: Int(ShotToolbarStyle.size.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { throw ShotError.image }
+        rep.size = toolbar.bounds.size
+        editor.layoutSubtreeIfNeeded()
+        appearance.performAsCurrentDrawingAppearance { editor.cacheDisplay(in: toolbar.frame, to: rep) }
+        guard let image = rep.cgImage else { throw ShotError.image }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try ShotRenderer.png(image).write(to: folder.appendingPathComponent("s8-toolbar.png"), options: .atomic)
+    }
     public static func run(arguments: [String]) throws {
         guard arguments.count >= 2, arguments[0] == "--render-screenshot-frames" else { throw ShotError.arguments }
         let folder = URL(fileURLWithPath: arguments[1], isDirectory: true)
@@ -64,7 +83,7 @@ import AppKit
         func save(_ name: String) throws { try ShotRenderer.png(capture(editor)).write(to: folder.appendingPathComponent(name + ".png"), options: .atomic) }
         editor.selectingPreview = true; editor.replaceState(ShotState(selection: r))
         try save("s1-selecting")
-        editor.selectingPreview = false; editor.replaceState(ShotState(selection: r, annotations: annotations))
+        editor.selectingPreview = false; editor.tool = .blur; editor.replaceState(ShotState(selection: r, annotations: annotations))
         try save("s2-editor")
         editor.tool = .text
         editor.beginText(at: CGPoint(x: 640, y: 605), value: "Здесь уточнить срок")
@@ -83,5 +102,6 @@ import AppKit
         try save("s6-copy-error")
         editor.errorMessage = ShotExportAttempt(data: Data(), copied: false).message(file: .success(file))
         try save("s7-file-copy-error")
+        try renderToolbar(to: folder, appearance: appearance)
     }
 }

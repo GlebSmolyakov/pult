@@ -76,17 +76,18 @@ public final class HotkeyCenter {
     private var unregisterOverride: ((KeyCombo) -> Void)?
     private var eventHandler: EventHandlerRef?
     private let signature: OSType = 0x50554C54
+    public static var eventTarget: EventTargetRef { GetEventDispatcherTarget() }
 
     private init() {
         var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
+        InstallEventHandler(Self.eventTarget, { _, event, context in
             guard let event, let context else { return OSStatus(eventNotHandledErr) }
             var identifier = EventHotKeyID()
             let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &identifier)
             guard status == noErr else { return status }
             let center = Unmanaged<HotkeyCenter>.fromOpaque(context).takeUnretainedValue()
             guard identifier.signature == center.signature, let entry = center.entries.values.first(where: { $0.number == identifier.id }) else { return OSStatus(eventNotHandledErr) }
-            entry.handler()
+            _ = center.dispatch(combo: entry.combo)
             return noErr
         }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &eventHandler)
     }
@@ -108,7 +109,7 @@ public final class HotkeyCenter {
         }
         guard eventHandler != nil else { return false }
         var reference: EventHotKeyRef?
-        let status = RegisterEventHotKey(combo.keyCode, combo.carbonModifiers, EventHotKeyID(signature: signature, id: number), GetApplicationEventTarget(), 0, &reference)
+        let status = RegisterEventHotKey(combo.keyCode, combo.carbonModifiers, EventHotKeyID(signature: signature, id: number), Self.eventTarget, 0, &reference)
         guard status == noErr, let reference else { return false }
         entries[id] = Entry(number: number, combo: combo, reference: reference, handler: handler)
         return true
@@ -120,5 +121,12 @@ public final class HotkeyCenter {
             if let reference = entry.reference { UnregisterEventHotKey(reference) }
             else { unregisterOverride?(entry.combo) }
         }
+    }
+
+    @discardableResult public func dispatch(combo: KeyCombo) -> Bool {
+        precondition(Thread.isMainThread)
+        guard let entry = entries.values.first(where: { $0.combo == combo }) else { return false }
+        entry.handler()
+        return true
     }
 }

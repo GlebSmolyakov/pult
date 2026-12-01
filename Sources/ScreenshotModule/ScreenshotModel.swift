@@ -1,10 +1,16 @@
 import AppKit
 import Darwin
 
+public struct ShotCaptureScope {
+    private let overlayWindowIDs: Set<UInt32>
+    public init(overlayWindowIDs: Set<UInt32> = []) { self.overlayWindowIDs = overlayWindowIDs }
+    public func excludes(windowID: UInt32) -> Bool { overlayWindowIDs.contains(windowID) }
+}
+
 public enum ShotTool: Int, CaseIterable {
     case crop, rectangle, arrow, text, blur, pencil, marker, number
     public var title: String { ["Правка области", "Рамка", "Стрелка", "Текст", "Размытие", "Карандаш", "Маркер", "Номер"][rawValue] }
-    public var symbol: String { ["crop", "rectangle", "arrow.up.right", "textformat", "square.grid.3x3.fill", "pencil.tip", "highlighter", "1.circle"][rawValue] }
+    public var symbol: String { ["crop", "rectangle", "arrow.up.right", "textformat", "textformat", "pencil.tip", "highlighter", "1.circle"][rawValue] }
 }
 
 public enum ShotHandle: Int, CaseIterable {

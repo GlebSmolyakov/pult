@@ -29,10 +29,10 @@ import os
             guard let editor = self?.activeEditor else { throw ShotError.image }
             editor.commitText()
             return try ShotRenderer.png(ShotRenderer.result(editor.source, state: editor.state, size: editor.bounds.size, scale: editor.scale))
-        }, copy: { data in
+        }, copy: { data, transient in
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
-            let copied = pasteboard.writeObjects([ShotRenderer.pasteboardItem(png: data)])
+            let copied = pasteboard.writeObjects([ShotRenderer.pasteboardItem(png: data, transient: transient)])
             return copied
         }, changeCount: { NSPasteboard.general.changeCount }, contains: { NSPasteboard.general.data(forType: .png) == $0 }, captureHistory: { [weak self] png, count in
             ClipboardHistoryHook.shared.captureScreenshot(sourceBundleID: self?.previousApplication?.bundleIdentifier, changeCount: count, png: png)
@@ -164,9 +164,9 @@ import os
         hotkeys.unregister(id: "screenshot.escape")
         let wasOpen = session.isOpen || session.captureID != nil
         if wasOpen { log("finish: stopped") }
-        session.discard()
         settingsObserver = nil; recordingObserver = nil
         windows.forEach { $0.orderOut(nil); $0.close() }; windows.removeAll(); activeEditor = nil; displayIDs.removeAll()
+        session.discard()
         if wasOpen { log("closed") }
         previousApplication = nil
         toastDismiss?.cancel(); toast?.orderOut(nil); toast = nil
@@ -211,12 +211,13 @@ import os
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
                 guard self.session.captureID == captureID else { return }
-                let excluded = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+                let scope = ShotCaptureScope(overlayWindowIDs: Set(self.windows.map { UInt32($0.windowNumber) }))
+                let excluded = content.windows.filter { scope.excludes(windowID: $0.windowID) }
                 var captures: [(NSScreen, CGImage)] = []
                 for screen in NSScreen.screens {
                     guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
                           let display = content.displays.first(where: { $0.displayID == number.uint32Value }) else { throw ShotError.display }
-                    let filter = SCContentFilter(display: display, excludingApplications: excluded, exceptingWindows: [])
+                    let filter = SCContentFilter(display: display, excludingWindows: excluded)
                     let config = SCStreamConfiguration()
                     config.width = Int((screen.frame.width * screen.backingScaleFactor).rounded())
                     config.height = Int((screen.frame.height * screen.backingScaleFactor).rounded())
@@ -232,7 +233,8 @@ import os
                 self.log("capture done")
                 self.show(captures)
             } catch {
-                guard self.session.completeCapture(captureID) else { return }
+                guard self.session.captureID == captureID else { return }
+                self.session.failCapture(captureID)
                 self.previousApplication = nil
                 self.log("capture failed")
                 self.log("finish: capture failed"); self.log("closed")

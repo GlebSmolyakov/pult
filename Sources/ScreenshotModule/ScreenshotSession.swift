@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 public struct ShotExportAttempt {
     public let data: Data?
@@ -17,7 +16,7 @@ public struct ShotExportAttempt {
 }
 
 public enum ShotFinishReason: String, Sendable {
-    case escape, done, returnKey = "return", outside, save
+    case escape, done, returnKey = "return", outside, save, settings
     case activationFailed = "activation failed"
     case regularApplication = "regular application"
     case displayDisconnected = "display disconnected"
@@ -38,11 +37,10 @@ public enum ShotActivationKind: String, Sendable {
     private var activationAttempts = 0
     private var stableSince: TimeInterval?
     private var hasSelection = false
-    private var copiedDigest: SHA256.Digest?
-    private var copiedChangeCount: Int?
-    private var historyDigest: SHA256.Digest?
+    private let notifications: NotificationCenter
+    private var activityBegan = false
     private let prepare: () throws -> Data
-    private let copy: (Data) -> Bool
+    private let copy: (Data, Bool) -> Bool
     private let changeCount: () -> Int
     private let contains: (Data) -> Bool
     private let captureHistory: (Data, Int) -> Bool
@@ -54,44 +52,46 @@ public enum ShotActivationKind: String, Sendable {
     public var onHide: (() -> Void)?
     public var onClose: ((Bool) -> Void)?
     public var onFailure: ((String) -> Void)?
-    public init(prepare: @escaping () throws -> Data, copy: @escaping (Data) -> Bool, changeCount: @escaping () -> Int, contains: @escaping (Data) -> Bool, captureHistory: @escaping (Data, Int) -> Bool = { _, _ in true }) {
+    public init(prepare: @escaping () throws -> Data, copy: @escaping (Data, Bool) -> Bool, changeCount: @escaping () -> Int, contains: @escaping (Data) -> Bool, captureHistory: @escaping (Data, Int) -> Bool = { _, _ in true }, notifications: NotificationCenter = .default) {
         self.prepare = prepare; self.copy = copy
         self.changeCount = changeCount; self.contains = contains; self.captureHistory = captureHistory
+        self.notifications = notifications
     }
     public func startCapture() -> UUID {
-        let id = UUID(); captureID = id; return id
+        if let captureID { return captureID }
+        let id = UUID(); captureID = id; beginActivity(); return id
     }
     public func cancelCapture(reason: ShotFinishReason = .escape) {
         guard captureID != nil else { return }
         captureID = nil; onCaptureCancelled?(reason)
+        endActivity()
     }
     public func completeCapture(_ id: UUID) -> Bool {
         guard captureID == id else { return false }
         captureID = nil; return true
     }
+    public func failCapture(_ id: UUID) {
+        guard completeCapture(id) else { return }
+        endActivity()
+    }
     public func begin() {
         isOpen = true; isSuspended = false; hasSelection = false
-        copiedDigest = nil; copiedChangeCount = nil; historyDigest = nil
         resetActivation()
+        beginActivity()
     }
     public func selected() { hasSelection = true }
     @discardableResult public func copySelection() -> ShotExportAttempt? {
+        export(transient: true)
+    }
+    private func export(transient: Bool) -> ShotExportAttempt? {
         guard isOpen, hasSelection else { return nil }
         let attempt: ShotExportAttempt
         do {
             let data = try prepare()
-            let digest = SHA256.hash(data: data)
-            let ownsClipboard = copiedDigest == digest && copiedChangeCount == changeCount()
-            let written = ownsClipboard || copy(data)
+            let written = copy(data, transient)
             let count = changeCount()
             let copied = written && contains(data) && changeCount() == count
-            if copied {
-                copiedDigest = digest
-                copiedChangeCount = count
-                if !ownsClipboard || historyDigest != digest {
-                    if captureHistory(data, count) { historyDigest = digest }
-                }
-            }
+            if copied && !transient { _ = captureHistory(data, count) }
             attempt = ShotExportAttempt(data: data, copied: copied)
         } catch { attempt = ShotExportAttempt(data: nil, copied: false) }
         if !attempt.copied { onFailure?(ShotExportAttempt.copyError) }
@@ -102,6 +102,10 @@ public enum ShotActivationKind: String, Sendable {
         isSuspended = false; resetActivation(); return true
     }
     public func discard() {
+        resetSession()
+        endActivity()
+    }
+    private func resetSession() {
         isOpen = false; isSuspended = false; hasSelection = false
         captureID = nil; resetActivation()
     }
@@ -145,13 +149,24 @@ public enum ShotActivationKind: String, Sendable {
     public func finish(reason: ShotFinishReason = .done, restoreApplication: Bool = true) -> ShotExportAttempt? {
         guard isOpen else { return nil }
         onFinish?(reason)
-        guard hasSelection else { close(restoreApplication); return nil }
-        guard let attempt = copySelection() else { return nil }
-        if attempt.copied { close(restoreApplication) }
+        guard hasSelection else { close(restoreApplication, reason: reason); return nil }
+        guard let attempt = export(transient: false) else { return nil }
+        if attempt.copied { close(restoreApplication, reason: reason) }
         return attempt
     }
-    private func close(_ restoreApplication: Bool) {
-        discard(); onClose?(restoreApplication)
+    private func close(_ restoreApplication: Bool, reason: ShotFinishReason) {
+        resetSession(); onClose?(restoreApplication); endActivity()
+        if reason == .settings { notifications.post(name: Notification.Name("local.pult.openSettings"), object: nil) }
+    }
+    private func beginActivity() {
+        guard !activityBegan else { return }
+        activityBegan = true
+        notifications.post(name: Notification.Name("local.pult.screenshotWillBegin"), object: nil)
+    }
+    private func endActivity() {
+        guard activityBegan else { return }
+        activityBegan = false
+        notifications.post(name: Notification.Name("local.pult.screenshotDidEnd"), object: nil)
     }
     private func resetActivation() {
         activationAttemptID = nil; stabilityID = nil; stableSince = nil; activationAttempts = 0
