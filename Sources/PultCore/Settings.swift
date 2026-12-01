@@ -23,9 +23,11 @@ public final class PultSettings: ObservableObject {
     public static let shared = PultSettings()
     public let objectWillChange = ObservableObjectPublisher()
     private let defaults: UserDefaults
+    public let layoutVocabulary: LayoutVocabulary
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
         self.defaults = defaults
+        layoutVocabulary = LayoutVocabulary(defaults: defaults, now: now)
         defaults.register(defaults: [
             "retentionDays": 30,
             "maxItems": 2000,
@@ -38,6 +40,13 @@ public final class PultSettings: ObservableObject {
             "appearance": "system",
             "screenshotDimLevel": 0.7
         ])
+        layoutVocabulary.onChange = { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.objectWillChange.send()
+                NotificationCenter.default.post(name: .pultSettingsDidChange, object: self, userInfo: ["key": "layoutVocabulary"])
+            }
+        }
     }
 
     private func set(_ value: Any, key: String) {

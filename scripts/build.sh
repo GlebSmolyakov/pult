@@ -9,6 +9,10 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp "$BIN/Pult" "$APP/Contents/MacOS/Pult"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+if [ -f "$ROOT/local/layout-seed.txt" ]; then
+  mkdir -p "$APP/Contents/Resources"
+  cp "$ROOT/local/layout-seed.txt" "$APP/Contents/Resources/layout-seed.txt"
+fi
 IDENTITY="${PULT_SIGN_IDENTITY:-}"
 if [ -z "$IDENTITY" ] && security find-identity -p codesigning | grep -q '"Pult Local Signing"'; then
   IDENTITY="Pult Local Signing"

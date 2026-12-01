@@ -1,5 +1,6 @@
 import Foundation
 import os
+import PultCore
 
 public enum LayoutLogEvent: String, CaseIterable {
     case tapCreated = "tap created"
@@ -86,6 +87,9 @@ public struct LayoutDiagnostics {
     private static let logger = Logger(subsystem: "local.pult", category: "layout")
     private var inactive: LayoutLogEvent?
     public init() {}
+    public static func emitLearning(_ event: LayoutLearningEvent) {
+        logger.notice("\(event.rawValue, privacy: .public)")
+    }
     public static func emit(_ event: LayoutLogEvent) {
         logger.notice("\(event.rawValue, privacy: .public)")
     }

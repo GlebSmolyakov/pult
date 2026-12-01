@@ -1,12 +1,14 @@
 import Foundation
 import CoreGraphics
+import PultCore
 
 public struct LayoutCandidate {
     public let original: String
     public let alternate: String
     public let language: LayoutLanguage
     public static let singleLetterWords: [LayoutLanguage: Set<String>] = [.russian: ["а", "в", "и", "к", "о", "с", "у", "я"], .english: ["a", "i"]]
-    public func shouldConvert(known: (String, LayoutLanguage) -> Bool) -> Bool {
+    public func shouldConvert(rule: LayoutRuleAction? = nil, known: (String, LayoutLanguage) -> Bool) -> Bool {
+        if let rule { return rule == .convert }
         if original.count == 1, alternate.count == 1 {
             let originalWord = Self.singleLetterWords[language]?.contains(original) ?? false
             let alternateWord = Self.singleLetterWords[language.other]?.contains(alternate) ?? false

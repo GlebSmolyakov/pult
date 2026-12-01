@@ -387,9 +387,11 @@ public struct SettingsPermissionState {
     private let settings: PultSettings
     private let automatic = NSButton(checkboxWithTitle: "Включено", target: nil, action: nil)
     private let exclusions: ApplicationExclusions
+    private let words: LayoutWordsView
     private var observer: NSObjectProtocol?
     init(settings: PultSettings, applications: [String: SettingsApplication]) {
         self.settings = settings
+        words = LayoutWordsView(vocabulary: settings.layoutVocabulary)
         exclusions = ApplicationExclusions(read: { settings.layoutExcludedBundleIDs }, write: { settings.layoutExcludedBundleIDs = $0 }, applications: applications)
         super.init(height: 368)
         automatic.state = settings.layoutAutoSwitch ? .on : .off
@@ -398,17 +400,120 @@ public struct SettingsPermissionState {
         group("Раскладка", rows: [("Автопереключение", automatic), ("Последнее слово / отмена", NSTextField(labelWithString: "⌥")), ("Сменить регистр", recorder)])
         wideGroup("Программы-исключения", content: exclusions)
         stack.addArrangedSubview(settingsNote("Исключения отключают автоматику; ручные сочетания работают."))
+        wideGroup("Слова-исключения", content: words)
         observer = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.automatic.state = self.settings.layoutAutoSwitch ? .on : .off
                 self.exclusions.reload()
+                self.words.reload()
             }
         }
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
     @objc private func toggleAuto() { settings.layoutAutoSwitch = automatic.state == .on }
+}
+
+@MainActor private final class LayoutWordsView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    private let vocabulary: LayoutVocabulary
+    private let count = NSTextField(labelWithString: "")
+    private let table = NSTableView()
+    private var rules: [LayoutRule] = []
+    init(vocabulary: LayoutVocabulary) {
+        self.vocabulary = vocabulary
+        super.init(frame: .zero)
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        table.rowHeight = 24
+        table.usesAlternatingRowBackgroundColors = true
+        for (id, title, width) in [("word", "Слово", 170.0), ("action", "Правило", 168.0), ("source", "Источник", 118.0), ("count", "Счётчик", 82.0)] {
+            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
+            column.title = title
+            column.width = width
+            column.headerCell.font = .systemFont(ofSize: 13, weight: .semibold)
+            table.addTableColumn(column)
+        }
+        table.delegate = self
+        table.dataSource = self
+        scroll.documentView = table
+        let add = NSButton(title: "+", target: self, action: #selector(addWord))
+        let remove = NSButton(title: "−", target: self, action: #selector(removeWord))
+        add.setAccessibilityLabel("Добавить слово-исключение")
+        remove.setAccessibilityLabel("Удалить слово-исключение")
+        let buttons = NSStackView(views: [add, remove])
+        buttons.spacing = 6
+        let content = NSStackView(views: [count, scroll, buttons])
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 8
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: leadingAnchor), content.trailingAnchor.constraint(equalTo: trailingAnchor),
+            content.topAnchor.constraint(equalTo: topAnchor), content.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scroll.widthAnchor.constraint(equalTo: content.widthAnchor), scroll.heightAnchor.constraint(equalToConstant: 148)
+        ])
+        reload()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func reload() {
+        rules = vocabulary.rules
+        count.stringValue = "Слов из словаря: \(rules.filter { $0.source == .dictionary }.count)"
+        count.font = .systemFont(ofSize: 13)
+        table.reloadData()
+    }
+    func numberOfRows(in tableView: NSTableView) -> Int { rules.count }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard rules.indices.contains(row) else { return nil }
+        let rule = rules[row]
+        let text: String
+        switch tableColumn?.identifier.rawValue {
+        case "word": text = rule.word
+        case "action": text = rule.action.title
+        case "source": text = rule.source.title
+        default: text = String(rule.confirmations)
+        }
+        let cell = NSTextField(labelWithString: text)
+        cell.font = .systemFont(ofSize: 13)
+        cell.lineBreakMode = .byTruncatingTail
+        return cell
+    }
+    @objc private func addWord() {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = "Добавить слово-исключение"
+        alert.addButton(withTitle: "Добавить")
+        alert.addButton(withTitle: "Отмена")
+        let word = NSTextField(string: "")
+        word.placeholderString = "Слово в набранной раскладке"
+        word.font = .systemFont(ofSize: 13)
+        let action = NSPopUpButton()
+        action.addItems(withTitles: LayoutRuleAction.allCases.map(\.title))
+        action.font = .systemFont(ofSize: 13)
+        let form = NSStackView(views: [word, action])
+        form.orientation = .vertical
+        form.alignment = .leading
+        form.spacing = 10
+        form.frame = NSRect(x: 0, y: 0, width: 340, height: 66)
+        word.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true
+        alert.accessoryView = form
+        alert.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                guard response == .alertFirstButtonReturn, let self else { return }
+                let text = word.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard LayoutVocabulary.valid(text) else { NSSound.beep(); return }
+                self.vocabulary.add(text, action: LayoutRuleAction.allCases[action.indexOfSelectedItem])
+                self.reload()
+            }
+        }
+    }
+    @objc private func removeWord() {
+        guard rules.indices.contains(table.selectedRow) else { return }
+        vocabulary.remove(rules[table.selectedRow].word)
+        reload()
+    }
 }
 
 @MainActor public final class SettingsView: NSView, NSToolbarDelegate {

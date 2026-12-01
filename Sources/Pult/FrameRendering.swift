@@ -13,18 +13,26 @@ private enum FrameError: Error { case arguments, bitmap, image, timeout }
 }
 
 private final class FrameDefaults: UserDefaults {
+    private let lock = NSRecursiveLock()
     private var values: [String: Any] = [:]
-    override func object(forKey defaultName: String) -> Any? { values[defaultName] }
-    override func set(_ value: Any?, forKey defaultName: String) { values[defaultName] = value }
+    override func object(forKey defaultName: String) -> Any? {
+        lock.lock(); defer { lock.unlock() }
+        return values[defaultName]
+    }
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.lock(); defer { lock.unlock() }
+        values[defaultName] = value
+    }
     override func register(defaults registrationDictionary: [String: Any]) {
+        lock.lock(); defer { lock.unlock() }
         values.merge(registrationDictionary) { current, _ in current }
     }
-    override func integer(forKey defaultName: String) -> Int { values[defaultName] as? Int ?? 0 }
-    override func double(forKey defaultName: String) -> Double { values[defaultName] as? Double ?? 0 }
-    override func bool(forKey defaultName: String) -> Bool { values[defaultName] as? Bool ?? false }
-    override func data(forKey defaultName: String) -> Data? { values[defaultName] as? Data }
-    override func string(forKey defaultName: String) -> String? { values[defaultName] as? String }
-    override func stringArray(forKey defaultName: String) -> [String]? { values[defaultName] as? [String] }
+    override func integer(forKey defaultName: String) -> Int { object(forKey: defaultName) as? Int ?? 0 }
+    override func double(forKey defaultName: String) -> Double { object(forKey: defaultName) as? Double ?? 0 }
+    override func bool(forKey defaultName: String) -> Bool { object(forKey: defaultName) as? Bool ?? false }
+    override func data(forKey defaultName: String) -> Data? { object(forKey: defaultName) as? Data }
+    override func string(forKey defaultName: String) -> String? { object(forKey: defaultName) as? String }
+    override func stringArray(forKey defaultName: String) -> [String]? { object(forKey: defaultName) as? [String] }
 }
 
 @MainActor private func bitmap(size: CGSize, scale: CGFloat) throws -> NSBitmapImageRep {
@@ -172,6 +180,9 @@ private final class FrameDefaults: UserDefaults {
         let store = try ClipStore(path: ":memory:", cipher: HistoryCipher(key: key))
         let fixture = try seedFrames(store: store)
         let settings = PultSettings(defaults: FrameDefaults())
+        settings.layoutVocabulary.add("Зюф", action: .keep)
+        settings.layoutVocabulary.add("vexora", action: .convert)
+        _ = settings.layoutVocabulary.signal("нюкса", action: .keep)
         let clipboard = ClipboardModule(settings: settings, store: store, allowsGlobalHotkeys: false, observesPasteboard: false)
         let model = clipboard.model
         model.records = try store.list()

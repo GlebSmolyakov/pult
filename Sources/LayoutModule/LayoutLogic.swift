@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import PultCore
 
 public enum LayoutLanguage: String, CaseIterable {
     case russian = "com.apple.keylayout.RussianWin"
@@ -166,25 +167,32 @@ public final class LayoutCurrentSource: @unchecked Sendable {
 }
 
 public enum LayoutDecision {
+    public static func rule(for word: String, command: Bool, vocabulary: LayoutVocabulary) -> LayoutRuleAction? {
+        command ? nil : vocabulary.action(for: word)
+    }
     public static func allowed(auto: Bool, excluded: Bool, secure: Bool) -> Bool { auto && !excluded && !secure }
     public static func shouldConvert(_ strokes: [LayoutStroke], current: LayoutLanguage, table: LayoutTable, known: (String, LayoutLanguage) -> Bool) -> Bool {
         guard let candidate = candidate(strokes, current: current, table: table) else { return false }
         return candidate.shouldConvert(known: known)
     }
-    public static func candidate(_ strokes: [LayoutStroke], current: LayoutLanguage, table: LayoutTable) -> LayoutCandidate? {
+    public static func candidate(_ strokes: [LayoutStroke], current: LayoutLanguage, table: LayoutTable, rule: LayoutRuleAction? = nil) -> LayoutCandidate? {
         let word = Array(strokes.drop(while: { table.isBoundary($0) }))
         guard !word.isEmpty, word.count <= 64, strokes.count < 512 else { return nil }
         let original = table.string(word, in: current)
         let alternate = table.string(word, in: current.other)
-        guard eligible(original), eligible(alternate), alternate.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) }) else { return nil }
+        if rule == .convert {
+            guard LayoutVocabulary.valid(original), LayoutVocabulary.valid(alternate) else { return nil }
+        } else {
+            guard eligible(original, allowMixedCase: rule != nil), eligible(alternate, allowMixedCase: rule != nil), alternate.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) }) else { return nil }
+        }
         return LayoutCandidate(original: original.lowercased(), alternate: alternate.lowercased(), language: current)
     }
-    private static func eligible(_ word: String) -> Bool {
+    private static func eligible(_ word: String, allowMixedCase: Bool = false) -> Bool {
         if word.count == 1 { return word.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) } }
         guard word.count >= 2 else { return false }
         guard word.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || ",.;'[]`<>:\"{}~".unicodeScalars.contains($0) }) else { return false }
         let chars = Array(word)
-        if chars.count > 1 && chars.dropFirst().contains(where: { $0.isUppercase }) && word != word.uppercased() { return false }
+        if !allowMixedCase && chars.count > 1 && chars.dropFirst().contains(where: { $0.isUppercase }) && word != word.uppercased() { return false }
         return true
     }
     public static func invertedCase(_ text: String) -> String {

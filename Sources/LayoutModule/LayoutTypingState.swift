@@ -1,6 +1,20 @@
 import AppKit
+import PultCore
 
 public struct LayoutTypingState {
+    public struct LearningInput {
+        public let word: String
+        public let tokenLength: Int
+        public let closed: Bool
+        public let separated: Bool
+        public func matching(_ candidate: LayoutCandidate) -> Self? {
+            LayoutVocabulary.key(word) == LayoutVocabulary.key(candidate.original) ? self : nil
+        }
+        public func ending(with stroke: LayoutStroke, language: LayoutLanguage, table: LayoutTable) -> Self? {
+            let length = tokenLength + ([49, 36, 48].contains(stroke.code) ? 0 : table.string([stroke], in: language).count)
+            return length <= 30 ? Self(word: word, tokenLength: length, closed: true, separated: separated || [49, 36, 48].contains(stroke.code)) : nil
+        }
+    }
     public private(set) var word = LayoutWordState()
     public private(set) var strokes: [LayoutStroke] = []
     public private(set) var overflowed = false
@@ -115,6 +129,24 @@ public struct LayoutTypingState {
         first = prefixStart(before: first, table: table)
         let tail = ((last + 1)..<strokes.count).map { LayoutReplayStroke(strokes[$0], text: literals[$0] ?? table.string([strokes[$0]], in: current)) }
         return LayoutReplacement(word: Array(strokes[first...last]), target: current.other, trailingSpace: false, tail: tail)
+    }
+    public func learningToken(current: LayoutLanguage, table: LayoutTable) -> String? {
+        guard !overflowed, !strokes.isEmpty else { return nil }
+        var end = strokes.count
+        if strokes[end - 1].code == 49 { end -= 1 }
+        guard end > 0 else { return nil }
+        let start = strokes[..<end].lastIndex(where: { $0.code == 49 }).map { $0 + 1 } ?? 0
+        return (start..<end).map { literals[$0] ?? table.string([strokes[$0]], in: current) }.joined()
+    }
+    public func learningInput(current: LayoutLanguage, table: LayoutTable) -> LearningInput? {
+        guard let token = learningToken(current: current, table: table), token.count <= 30,
+              let replacement = manualReplacement(current: current, table: table),
+              replacement.tail.allSatisfy({ table.isBoundary($0.stroke) || $0.stroke.code == 49 }) else { return nil }
+        let covered = table.string(replacement.word, in: current) + replacement.tail.map { $0.text ?? table.string([$0.stroke], in: current) }.joined()
+        guard covered.trimmingCharacters(in: .whitespaces) == token else { return nil }
+        let word = table.string(Array(replacement.word.drop(while: { table.isBoundary($0) })), in: current)
+        guard LayoutVocabulary.learnable(word) else { return nil }
+        return LearningInput(word: word, tokenLength: token.count, closed: replacement.trailingSpace || !replacement.tail.isEmpty, separated: replacement.trailingSpace || replacement.tail.contains { [49, 36, 48].contains($0.stroke.code) })
     }
     public mutating func manualCompleted(_ replacement: LayoutReplacement, table: LayoutTable) {
         updateLiterals(replacement.word, start: strokes.count - replacement.word.count - replacement.tail.count - (replacement.trailingSpace ? 1 : 0), target: replacement.target, table: table)
