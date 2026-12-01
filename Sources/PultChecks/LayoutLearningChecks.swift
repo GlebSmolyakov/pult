@@ -551,7 +551,7 @@ private func layoutLearningTokenChecks(table: LayoutTable) throws {
     vocabulary.remove("соь")
     var autoState = try typed("\"ОЛ ")
     let originalInput = try require(autoState.learningInput(current: .russian, table: table))
-    let wordStrokes = try require(table.strokes(for: "\"ОЛ", in: .russian))
+    let wordStrokes = Array(autoState.strokes.dropLast())
     let plan = LayoutCorrection(word: wordStrokes, boundary: LayoutReplayStroke(LayoutStroke(49)), now: 0)
     autoState.correctionCompleted(plan, from: .russian, table: table)
     let undoInput = try require(autoState.learningInput(current: .english, table: table))

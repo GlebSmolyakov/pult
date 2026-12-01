@@ -386,6 +386,7 @@ public struct SettingsPermissionState {
 @MainActor private final class LayoutSettingsView: SettingsForm {
     private let settings: PultSettings
     private let automatic = NSButton(checkboxWithTitle: "Включено", target: nil, action: nil)
+    private let keepQuotes = NSButton(checkboxWithTitle: "Не менять кавычки", target: nil, action: nil)
     private let exclusions: ApplicationExclusions
     private let words: LayoutWordsView
     private var observer: NSObjectProtocol?
@@ -396,8 +397,11 @@ public struct SettingsPermissionState {
         super.init(height: 368)
         automatic.state = settings.layoutAutoSwitch ? .on : .off
         automatic.target = self; automatic.action = #selector(toggleAuto)
+        keepQuotes.font = .systemFont(ofSize: 13, weight: .regular)
+        keepQuotes.state = settings.layoutKeepQuotes ? .on : .off
+        keepQuotes.target = self; keepQuotes.action = #selector(toggleQuotes)
         let recorder = settingsRecorder(settings.layoutCaseHotkey) { settings.layoutCaseHotkey = $0; return settings.layoutCaseHotkey }
-        group("Раскладка", rows: [("Автопереключение", automatic), ("Последнее слово / отмена", NSTextField(labelWithString: "⌥")), ("Сменить регистр", recorder)])
+        group("Раскладка", rows: [("Автопереключение", automatic), ("", keepQuotes), ("Последнее слово / отмена", NSTextField(labelWithString: "⌥")), ("Сменить регистр", recorder)])
         wideGroup("Программы-исключения", content: exclusions)
         stack.addArrangedSubview(settingsNote("Исключения отключают автоматику; ручные сочетания работают."))
         wideGroup("Слова-исключения", content: words)
@@ -405,6 +409,7 @@ public struct SettingsPermissionState {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.automatic.state = self.settings.layoutAutoSwitch ? .on : .off
+                self.keepQuotes.state = self.settings.layoutKeepQuotes ? .on : .off
                 self.exclusions.reload()
                 self.words.reload()
             }
@@ -413,6 +418,7 @@ public struct SettingsPermissionState {
     required init?(coder: NSCoder) { fatalError() }
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
     @objc private func toggleAuto() { settings.layoutAutoSwitch = automatic.state == .on }
+    @objc private func toggleQuotes() { settings.layoutKeepQuotes = keepQuotes.state == .on }
 }
 
 @MainActor private final class LayoutWordsView: NSView, NSTableViewDataSource, NSTableViewDelegate {

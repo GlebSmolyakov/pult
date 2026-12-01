@@ -210,7 +210,7 @@ func layoutRunChecks(table: LayoutTable) throws {
     }
     for (typed, converted) in [
         (".", "/"), (".,", "/?"), ("раньше .", "раньше /"),
-        (".фкс", "/arc"), ("\"ьутешщт", "@mention"),
+        (".фкс", "/arc"), ("\"ьутешщт", "\"mention"),
         ("№фи", "#ab"), (";фи", "$ab"), (":фи", "^ab"), ("?фи", "&ab"),
         (".,фи, ", "/?ab, ")
     ] {
@@ -235,7 +235,7 @@ func layoutRunChecks(table: LayoutTable) throws {
     for (typed, converted, source, known): (String, String, LayoutLanguage, String) in [
         (".куыгккусе ", "/resurrect ", .russian, "resurrect"),
         (".фкс ", "/arc ", .russian, "arc"),
-        ("\"ьутешщт ", "@mention ", .russian, "mention"),
+        ("\"ьутешщт ", "\"mention ", .russian, "mention"),
         (".ф ", "/a ", .russian, "a"),
         (".и ", ".и ", .russian, "b"),
         ("?e ", ",у ", .english, "у"),

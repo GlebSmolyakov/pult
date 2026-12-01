@@ -50,4 +50,14 @@ import PultSettingsUI
             check(fixtures["test.example"] != nil, "missing application or icon must not stop loading remaining frame fixtures")
         } catch { check(false, "optional application fixtures must not abort frame generation") }
     }
+    view.selectSection("layout")
+    let keepQuotes = try require(descendants(view).compactMap { $0 as? NSButton }.first { $0.title == "Не менять кавычки" })
+    expectEqual(keepQuotes.state, .on)
+    expectEqual(keepQuotes.font?.pointSize, 13)
+    check(!NSFontManager.shared.traits(of: try require(keepQuotes.font)).contains(.boldFontMask))
+    keepQuotes.state = .off
+    NSApp.sendAction(try require(keepQuotes.action), to: keepQuotes.target, from: keepQuotes)
+    check(!settings.layoutKeepQuotes)
+    settings.layoutKeepQuotes = true
+    expectEqual(keepQuotes.state, .on)
 }

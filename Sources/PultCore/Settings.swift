@@ -35,6 +35,7 @@ public final class PultSettings: ObservableObject {
             "maxHistoryMegabytes": 1024,
             "excludedBundleIDs": ["com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "org.keepassxc.keepassxc", "com.apple.keychainaccess", "com.apple.Passwords"],
             "layoutAutoSwitch": true,
+            "layoutKeepQuotes": true,
             "layoutExcludedBundleIDs": ["com.apple.Terminal", "com.googlecode.iterm2", "com.jetbrains.PhpStorm", "com.microsoft.VSCode", "com.jetbrains.intellij.ce"],
             "recordingPaused": false,
             "appearance": "system",
@@ -101,6 +102,10 @@ public final class PultSettings: ObservableObject {
     public var layoutAutoSwitch: Bool {
         get { defaults.bool(forKey: "layoutAutoSwitch") }
         set { set(newValue, key: "layoutAutoSwitch") }
+    }
+    public var layoutKeepQuotes: Bool {
+        get { defaults.bool(forKey: "layoutKeepQuotes") }
+        set { set(newValue, key: "layoutKeepQuotes") }
     }
     public var layoutExcludedBundleIDs: [String] {
         get { defaults.stringArray(forKey: "layoutExcludedBundleIDs") ?? [] }

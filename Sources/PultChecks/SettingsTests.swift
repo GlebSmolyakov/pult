@@ -17,6 +17,7 @@ func settingsDefaultsAndNotification() throws {
     check(settings.maxClipMegabytes == 20)
     check(settings.maxHistoryMegabytes == 1024)
     check(settings.recordingPaused == false)
+    check(settings.layoutKeepQuotes)
     check(settings.excludedBundleIDs.count == 6)
     let notifications = NotificationCount()
     let observer = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: nil) { _ in notifications.increment() }
@@ -45,12 +46,14 @@ func settingsDefaultsAndNotification() throws {
     settings.maxHistoryMegabytes = 2048
     settings.excludedBundleIDs = ["test.clip", "test.clip"]
     settings.layoutAutoSwitch = false
+    settings.layoutKeepQuotes = false
     settings.layoutExcludedBundleIDs = ["test.layout"]
     let restored = PultSettings(defaults: defaults)
     check(restored.retentionDays == 90 && restored.maxItems == 3100)
     check(restored.maxClipMegabytes == 64 && restored.maxHistoryMegabytes == 2048)
     check(restored.excludedBundleIDs == ["test.clip"] && restored.recordingPaused)
     check(!restored.layoutAutoSwitch && restored.layoutExcludedBundleIDs == ["test.layout"])
+    check(!restored.layoutKeepQuotes)
 }
 
 private final class NotificationCount: @unchecked Sendable {

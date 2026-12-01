@@ -13,6 +13,7 @@ public struct LayoutStroke: Equatable {
     public let code: UInt16
     public let shift: Bool
     public let capsLock: Bool
+    public private(set) var keepsQuote = false
     public init(_ code: UInt16, shift: Bool = false, capsLock: Bool = false) { self.code = code; self.shift = shift; self.capsLock = capsLock }
     public init(_ code: UInt16, flags: CGEventFlags) {
         self.init(code, shift: flags.contains(.maskShift), capsLock: flags.contains(.maskAlphaShift))
@@ -21,6 +22,11 @@ public struct LayoutStroke: Equatable {
         var result: CGEventFlags = []
         if shift { result.insert(.maskShift) }
         if capsLock { result.insert(.maskAlphaShift) }
+        return result
+    }
+    public func preservingQuote(table: LayoutTable, language: LayoutLanguage, enabled: Bool, literal: String? = nil) -> Self {
+        var result = self
+        result.keepsQuote = enabled && (literal ?? table.string([self], in: language)) == "\""
         return result
     }
 }
@@ -63,7 +69,7 @@ public final class LayoutTable {
         }
     }
     public func string(_ strokes: [LayoutStroke], in language: LayoutLanguage) -> String {
-        strokes.map { characters[language]?[LayoutStrokeKey(code: $0.code, shift: $0.shift, capsLock: $0.capsLock)] ?? "" }.joined()
+        strokes.map { $0.keepsQuote ? "\"" : (characters[language]?[LayoutStrokeKey(code: $0.code, shift: $0.shift, capsLock: $0.capsLock)] ?? "") }.joined()
     }
     public func isLetter(_ stroke: LayoutStroke) -> Bool {
         LayoutLanguage.allCases.contains { language in
@@ -72,7 +78,7 @@ public final class LayoutTable {
         }
     }
     public func isBoundary(_ stroke: LayoutStroke) -> Bool {
-        !isLetter(stroke) && isText(stroke) && LayoutLanguage.allCases.allSatisfy { language in
+        !stroke.keepsQuote && !isLetter(stroke) && isText(stroke) && LayoutLanguage.allCases.allSatisfy { language in
             string([stroke], in: language).unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0) }
         }
     }
@@ -90,8 +96,9 @@ public final class LayoutTable {
         }
         return result
     }
-    public func convert(_ text: String, from language: LayoutLanguage) -> String {
+    public func convert(_ text: String, from language: LayoutLanguage, keepQuotes: Bool = true) -> String {
         text.map { character in
+            if keepQuotes && character == "\"" { return "\"" }
             guard let strokes = strokes(for: String(character), in: language) else { return String(character) }
             let converted = string(strokes, in: language.other)
             return converted.isEmpty ? String(character) : converted
@@ -167,6 +174,9 @@ public final class LayoutCurrentSource: @unchecked Sendable {
 }
 
 public enum LayoutDecision {
+    public static func wordStrokes(_ strokes: [LayoutStroke], table: LayoutTable) -> [LayoutStroke] {
+        Array(strokes.filter { !$0.keepsQuote }.drop(while: { table.isBoundary($0) }))
+    }
     public static func rule(for word: String, command: Bool, vocabulary: LayoutVocabulary) -> LayoutRuleAction? {
         command ? nil : vocabulary.action(for: word)
     }
@@ -176,7 +186,7 @@ public enum LayoutDecision {
         return candidate.shouldConvert(known: known)
     }
     public static func candidate(_ strokes: [LayoutStroke], current: LayoutLanguage, table: LayoutTable, rule: LayoutRuleAction? = nil) -> LayoutCandidate? {
-        let word = Array(strokes.drop(while: { table.isBoundary($0) }))
+        let word = wordStrokes(strokes, table: table)
         guard !word.isEmpty, word.count <= 64, strokes.count < 512 else { return nil }
         let original = table.string(word, in: current)
         let alternate = table.string(word, in: current.other)

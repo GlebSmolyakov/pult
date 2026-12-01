@@ -24,10 +24,10 @@ public struct LayoutTypingState {
     public mutating func modifiersChanged(_ flags: CGEventFlags) {
         if flags.contains(.maskSecondaryFn) { reset() }
     }
-    @discardableResult public mutating func keyDown(_ code: UInt16, flags: CGEventFlags, table: LayoutTable, language: LayoutLanguage, literal: String? = nil) -> [LayoutStroke]? {
+    @discardableResult public mutating func keyDown(_ code: UInt16, flags: CGEventFlags, table: LayoutTable, language: LayoutLanguage, literal: String? = nil, keepQuotes: Bool = true) -> [LayoutStroke]? {
         guard flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty else { reset(); return nil }
-        let stroke = LayoutStroke(code, flags: flags)
-        let letter = table.isLetter(stroke)
+        let stroke = LayoutStroke(code, flags: flags).preservingQuote(table: table, language: language, enabled: keepQuotes, literal: literal)
+        let letter = table.isLetter(stroke) || stroke.keepsQuote
         let boundary = table.isBoundary(stroke)
         var prefix: [LayoutStroke] = []
         if (boundary || [49, 36, 48].contains(code)), !word.strokes.isEmpty, strokes.count >= word.strokes.count {
@@ -112,7 +112,7 @@ public struct LayoutTypingState {
     }
     private func prefixStart(before index: Int, table: LayoutTable) -> Int {
         var first = index
-        while first > 0 && table.isBoundary(strokes[first - 1]) { first -= 1 }
+        while first > 0 && (table.isBoundary(strokes[first - 1]) || strokes[first - 1].keepsQuote) { first -= 1 }
         return first == 0 || strokes[first - 1].code == 49 ? first : index
     }
     public func manualReplacement(current: LayoutLanguage, table: LayoutTable) -> LayoutReplacement? {
@@ -120,12 +120,13 @@ public struct LayoutTypingState {
             return LayoutReplacement(word: undo.strokes, target: undo.language, trailingSpace: undo.space)
         }
         let suffix = strokes[(strokes.lastIndex(where: { $0.code == 49 }).map { $0 + 1 } ?? 0)...]
-        if !suffix.isEmpty && suffix.allSatisfy({ table.isBoundary($0) }) {
+        if suffix.contains(where: { table.isBoundary($0) }) && suffix.allSatisfy({ table.isBoundary($0) || $0.keepsQuote }) {
             return LayoutReplacement(word: Array(suffix), target: current.other, trailingSpace: false)
         }
-        guard let last = strokes.lastIndex(where: { table.isLetter($0) }) else { return nil }
+        guard var last = strokes.lastIndex(where: { table.isLetter($0) }) else { return nil }
         var first = last
-        while first > 0 && table.isLetter(strokes[first - 1]) { first -= 1 }
+        while first > 0 && (table.isLetter(strokes[first - 1]) || strokes[first - 1].keepsQuote) { first -= 1 }
+        while last + 1 < strokes.count && strokes[last + 1].keepsQuote { last += 1 }
         first = prefixStart(before: first, table: table)
         let tail = ((last + 1)..<strokes.count).map { LayoutReplayStroke(strokes[$0], text: literals[$0] ?? table.string([strokes[$0]], in: current)) }
         return LayoutReplacement(word: Array(strokes[first...last]), target: current.other, trailingSpace: false, tail: tail)
@@ -141,10 +142,10 @@ public struct LayoutTypingState {
     public func learningInput(current: LayoutLanguage, table: LayoutTable) -> LearningInput? {
         guard let token = learningToken(current: current, table: table), token.count <= 30,
               let replacement = manualReplacement(current: current, table: table),
-              replacement.tail.allSatisfy({ table.isBoundary($0.stroke) || $0.stroke.code == 49 }) else { return nil }
+              replacement.tail.allSatisfy({ table.isBoundary($0.stroke) || $0.stroke.keepsQuote || $0.stroke.code == 49 }) else { return nil }
         let covered = table.string(replacement.word, in: current) + replacement.tail.map { $0.text ?? table.string([$0.stroke], in: current) }.joined()
         guard covered.trimmingCharacters(in: .whitespaces) == token else { return nil }
-        let word = table.string(Array(replacement.word.drop(while: { table.isBoundary($0) })), in: current)
+        let word = table.string(LayoutDecision.wordStrokes(replacement.word, table: table), in: current)
         guard LayoutVocabulary.learnable(word) else { return nil }
         return LearningInput(word: word, tokenLength: token.count, closed: replacement.trailingSpace || !replacement.tail.isEmpty, separated: replacement.trailingSpace || replacement.tail.contains { [49, 36, 48].contains($0.stroke.code) })
     }

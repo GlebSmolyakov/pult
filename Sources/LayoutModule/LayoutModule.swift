@@ -35,6 +35,7 @@ public final class LayoutModule {
     private var expectedSource: LayoutLanguage?
     private var currentPID: pid_t?
     private var auto = true
+    private var keepQuotes = true
     private var excludedIDs = Set<String>()
     private var recording = false
     private var dictionaries: [LayoutLanguage: String] = [:]
@@ -130,6 +131,7 @@ public final class LayoutModule {
     private func refresh() {
         lock.lock(); defer { lock.unlock() }
         auto = settings.layoutAutoSwitch
+        keepQuotes = settings.layoutKeepQuotes
         excludedIDs = Set(settings.layoutExcludedBundleIDs)
         retainedQueue.validate(recipient: LayoutFrontmost.shared.activation)
         invalidate(reason: currentPID != LayoutFrontmost.shared.pid ? .appSwitch : nil)
@@ -304,7 +306,7 @@ public final class LayoutModule {
         option.cancel()
         guard type == .keyDown else { invalidate(reason: .click); return true }
         let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-        let stroke = LayoutStroke(code, flags: flags)
+        let stroke = LayoutStroke(code, flags: flags).preservingQuote(table: table, language: language, enabled: keepQuotes, literal: literal)
         if flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty, state.maySubstitute(stroke) {
             learning.cancel()
             LayoutDiagnostics.emit(.substitution)
@@ -319,7 +321,7 @@ public final class LayoutModule {
                 LayoutDiagnostics.emit(.correctionFailedStale)
                 correction = nil
             } else {
-                correction?.plan.append(LayoutReplayStroke(stroke, text: table.isBoundary(stroke) ? (literal ?? table.string([stroke], in: language)) : nil))
+                correction?.plan.append(LayoutReplayStroke(stroke, text: table.isBoundary(stroke) || stroke.keepsQuote ? (literal ?? table.string([stroke], in: language)) : nil))
                 if correction?.plan.cancelled == true { LayoutDiagnostics.emit(.correctionBoundary); LayoutDiagnostics.emit(.correctionFailedStale); correction = nil }
             }
         }
@@ -332,7 +334,7 @@ public final class LayoutModule {
         let overflowed = state.overflowed
         let learningInput = state.learningInput(current: language, table: table)
         let command = state.commandPrefix(code, flags: flags, table: table, language: language, auto: auto, excluded: excludedIDs.contains(LayoutFrontmost.shared.bundleID ?? ""), secure: false)
-        let word = state.keyDown(code, flags: flags, table: table, language: language, literal: literal)
+        let word = state.keyDown(code, flags: flags, table: table, language: language, literal: literal, keepQuotes: keepQuotes)
         if !overflowed && state.overflowed { LayoutDiagnostics.emit(.limit) }
         if let word = command ?? word, correction == nil {
             let completedInput = learningInput?.ending(with: stroke, language: language, table: table)
@@ -342,7 +344,7 @@ public final class LayoutModule {
             guard auto else { LayoutDiagnostics.emit(.autoOff); return true }
             guard !excludedIDs.contains(LayoutFrontmost.shared.bundleID ?? "") else { LayoutDiagnostics.emit(.excluded); return true }
             let commandCandidate = command.map { _ in LayoutCandidate(original: table.string([stroke], in: language), alternate: table.string([stroke], in: language.other), language: language) }
-            let typedWord = table.string(Array(word.drop(while: { table.isBoundary($0) })), in: language)
+            let typedWord = table.string(LayoutDecision.wordStrokes(word, table: table), in: language)
             let rule = LayoutDecision.rule(for: commandCandidate?.original ?? typedWord, command: command != nil, vocabulary: settings.layoutVocabulary)
             guard let candidate = commandCandidate ?? LayoutDecision.candidate(word, current: language, table: table, rule: rule) else { LayoutDiagnostics.emit(.ineligible); return true }
             if rule == .keep { return true }
@@ -560,6 +562,7 @@ public final class LayoutModule {
         let token = generation
         let pid = LayoutFrontmost.currentPID
         let language = LayoutTable.current()
+        let keepQuotes = keepQuotes
         DispatchQueue.main.async { [weak self] in
             guard let self, let table = self.table else { return }
             self.lock.lock()
@@ -581,7 +584,7 @@ public final class LayoutModule {
                 if changeCase { return LayoutDecision.invertedCase(text) }
                 let language: LayoutLanguage = text.unicodeScalars.contains { (0x0400...0x04FF).contains($0.value) } ? .russian : .english
                 outputLanguage = language.other
-                return table.convert(text, from: language)
+                return table.convert(text, from: language, keepQuotes: keepQuotes)
             }, pasted: { [weak self] in
                 guard let self, let outputLanguage else { return }
                 self.lock.lock(); defer { self.lock.unlock() }
@@ -675,8 +678,8 @@ public final class LayoutModule {
         if let trigger = batch.trigger { post(trigger, pid: original.pid) }
         if let language, let source, let table {
             for event in batch.events where event.type == .keyDown || event.type == .keyUp {
-                let stroke = LayoutStroke(UInt16(event.getIntegerValueField(.keyboardEventKeycode)), flags: event.flags)
-                let literal = retainedLiteral(event, table: table) ?? (table.isBoundary(stroke) ? table.string([stroke], in: source) : nil)
+                let stroke = LayoutStroke(UInt16(event.getIntegerValueField(.keyboardEventKeycode)), flags: event.flags).preservingQuote(table: table, language: source, enabled: keepQuotes, literal: retainedLiteral(event, table: table))
+                let literal = retainedLiteral(event, table: table) ?? (table.isBoundary(stroke) || stroke.keepsQuote ? table.string([stroke], in: source) : nil)
                 let item = LayoutReplayStroke(stroke, text: literal).rendered(table: table, target: language)
                 if let text = item.text {
                     let units = Array(text.utf16)
@@ -695,12 +698,14 @@ public final class LayoutModule {
     }
     private func retainedLiteral(_ event: CGEvent, table: LayoutTable) -> String? {
         guard event.getIntegerValueField(.eventSourceUserData) == Self.eventTag,
-              event.type == .keyDown || event.type == .keyUp,
-              table.isBoundary(LayoutStroke(UInt16(event.getIntegerValueField(.keyboardEventKeycode)), flags: event.flags)) else { return nil }
+              event.type == .keyDown || event.type == .keyUp else { return nil }
         var units = [UInt16](repeating: 0, count: 8)
         var count = 0
         event.keyboardGetUnicodeString(maxStringLength: units.count, actualStringLength: &count, unicodeString: &units)
-        return count == 0 ? nil : String(decoding: units.prefix(count), as: UTF16.self)
+        guard count > 0 else { return nil }
+        let text = String(decoding: units.prefix(count), as: UTF16.self)
+        let stroke = LayoutStroke(UInt16(event.getIntegerValueField(.keyboardEventKeycode)), flags: event.flags)
+        return table.isBoundary(stroke) || keepQuotes && text == "\"" ? text : nil
     }
 
     @discardableResult private func post(_ event: CGEvent, pid: pid_t?) -> Bool {

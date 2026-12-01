@@ -35,6 +35,13 @@ public final class LayoutLearning {
     public func cancel() { outcome = nil }
     @discardableResult public func continued(by stroke: LayoutStroke, table: LayoutTable, flags: CGEventFlags = []) -> Bool {
         guard flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty else { cancel(); return false }
+        if stroke.keepsQuote {
+            guard var outcome, !outcome.separated else { return false }
+            outcome.tokenLength += 1
+            guard outcome.tokenLength <= 30 else { cancel(); return false }
+            self.outcome = outcome
+            return false
+        }
         let text = outcome.map { table.string([stroke], in: $0.converted ? $0.language.other : $0.language) } ?? ""
         let punctuation = !text.isEmpty && text.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0) }
         if table.isBoundary(stroke) || punctuation || [49, 36, 48].contains(stroke.code) {
