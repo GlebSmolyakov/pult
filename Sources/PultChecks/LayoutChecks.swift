@@ -10,6 +10,8 @@ func layoutChecks() throws {
     try layoutRunChecks(table: table)
     try layoutCapsChecks(table: table)
     try layoutCorrectionChecks(table: table)
+    layoutDiagnosticsChecks()
+    try layoutSafetyChecks(table: table)
     let russianWords: Set<String> = ["привет", "как", "будет", "люблю"]
     let englishWords: Set<String> = ["hello", "how", "are", "you"]
     func known(_ word: String, _ language: LayoutLanguage) -> Bool {
@@ -139,22 +141,24 @@ private final class LayoutTestClock {
 
 func layoutSelectionChecks() throws {
     let table = try LayoutTable()
-    let scenarios = ["convert", "case", "no selection", "cancel", "secure", "no text", "line", "CRLF", "vscode empty", "vscode selection", "slow read", "external", "transform cancel", "send failure", "late copy"] + sensitivePasteboardTypes
+    let scenarios = ["convert", "case", "no selection", "cancel", "secure", "no text", "line", "CRLF", "vscode empty", "vscode selection", "slow read", "external", "transform cancel", "send failure", "late copy", "modifier release", "modifier press", "app changed"] + sensitivePasteboardTypes
     for scenario in scenarios {
         let board = FakeLayoutPasteboard()
         let original = board.items
         let quiet = QuietPasteboard()
         let clock = LayoutTestClock()
         var delayed: (() -> Void)?
+        var logged: [LayoutLogEvent] = []
         let transaction = LayoutSelection(board: board, quiet: quiet, later: clock.later, now: { clock.time }, read: { work, done in
             if scenario == "slow read" { delayed = { done(work()) } }
             else { done(work()) }
-        })
+        }, report: { logged.append($0) })
         var sent: [UInt16] = []
         var completed = 0
         var completedAt = 0.0
         var valid = scenario != "secure"
-        transaction.run(valid: { valid }, send: { code in
+        var frontmost: Int32 = 100
+        transaction.run(valid: { valid && LayoutFrontmost.authorize(100, actual: { frontmost }, report: { logged.append($0) }) }, send: { code in
             if scenario == "send failure" { return false }
             sent.append(code)
             if code == 8 {
@@ -170,6 +174,19 @@ func layoutSelectionChecks() throws {
                     if scenario == "vscode selection" { item["vscode-editor-data"] = Data("{\"isFromEmptySelection\":false}".utf8) }
                     board.copy([item])
                 }
+                if scenario == "modifier release" {
+                    for (code, flags): (UInt16, CGEventFlags) in [(59, .maskAlternate), (58, [])] {
+                        let action = LayoutInputAdmission.action(type: .flagsChanged, code: code, flags: flags, busy: true, selection: true)
+                        expectEqual(action, .passRelease)
+                        if action == .cancelOperation || action == .cancelSelection { valid = false }
+                    }
+                }
+                if scenario == "modifier press" {
+                    let action = LayoutInputAdmission.action(type: .flagsChanged, code: 59, flags: .maskControl, busy: true, selection: true)
+                    expectEqual(action, .cancelOperation)
+                    if action == .cancelOperation { valid = false }
+                }
+                if scenario == "app changed" { frontmost = 200 }
                 if scenario == "cancel" { valid = false }
                 if scenario == "external" { board.copy([["public.utf8-plain-text": Data("external".utf8)]]) }
                 if scenario == "late copy" { clock.later(0.3) { board.copy([["public.utf8-plain-text": Data("late".utf8)]]) } }
@@ -182,8 +199,13 @@ func layoutSelectionChecks() throws {
         clock.drain()
         delayed?()
         layoutEqual(completed, 1, scenario)
+        if scenario == "no selection" { expectEqual(logged, [.noChange, .empty]) }
+        if scenario == "convert" { expectEqual(logged, [.converted]) }
+        if scenario == "cancel" { expectEqual(logged, [.selectionContext]) }
+        if scenario == "app changed" { check(logged.contains(.appChanged)) }
+        if scenario == "slow read" { expectEqual(logged, [.selectionTimeout]) }
         check(completedAt <= 0.25, scenario)
-        if ["convert", "case", "vscode selection"].contains(scenario) {
+        if ["convert", "case", "vscode selection", "modifier release"].contains(scenario) {
             layoutEqual(sent, [8, 9], scenario)
             layoutEqual(board.text, scenario == "case" ? "GHBDTN" : "привет")
             check(board.items.first?["org.nspasteboard.TransientType"] != nil)

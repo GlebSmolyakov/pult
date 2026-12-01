@@ -52,6 +52,7 @@ public struct LayoutCorrection {
     }
     public mutating func append(_ item: LayoutReplayStroke) {
         guard released, !cancelled else { return }
+        if LayoutTypingState.maySubstitute(tail.last?.stroke ?? boundary.stroke, item.stroke) { cancelled = true; return }
         if item.stroke.code == 51 {
             if tail.isEmpty { cancelled = true } else { tail.removeLast() }
         } else if word.count + 1 + tail.count < 512 { tail.append(item) }

@@ -91,11 +91,11 @@ func layoutCorrectionChecks(table: LayoutTable) throws {
         if !selection { held.begin(target: target) }
         for code: UInt16 in [58, 58, 61, 61, 58, 58] {
             let action = LayoutInputAdmission.action(type: .flagsChanged, code: code, busy: true, selection: selection)
-            if action != .ignoreOption { held.append(code) }
-            expectEqual(action, .ignoreOption)
+            if action != .passRelease { held.append(code) }
+            expectEqual(action, .passRelease)
         }
         expectEqual(held.count, 0)
-        expectEqual(LayoutInputAdmission.action(type: .keyDown, code: 0, busy: true, selection: selection), selection ? .cancelSelection : .normal)
+        expectEqual(LayoutInputAdmission.action(type: .keyDown, code: 0, busy: true, selection: selection), selection ? .cancelSelection : .cancelOperation)
     }
     expectEqual(LayoutInputAdmission.action(type: .flagsChanged, code: 58, busy: false, selection: false), .normal)
     var selectionGate = LayoutSelectionGate()

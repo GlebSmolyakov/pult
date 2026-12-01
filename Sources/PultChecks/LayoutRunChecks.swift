@@ -52,6 +52,60 @@ private final class LayoutRunFixture {
 }
 
 func layoutRunChecks(table: LayoutTable) throws {
+    for (typed, visible, expected): (String, String, String) in [
+        ("a--", "a—", "a—"), ("a-- ", "a— ", "a— "),
+        ("a--b", "a—b", "a—и"), ("--", "—", "—"),
+        ("a  ", "a. ", "a. "), ("a  b", "a. b", "a. и")
+    ] {
+        let fixture = LayoutRunFixture(table: table)
+        try fixture.type(typed)
+        fixture.text = "existing: " + visible
+        fixture.sent.removeAll()
+        fixture.option()
+        fixture.advance()
+        expectEqual(fixture.text, "existing: " + expected)
+        check(fixture.sent.filter { $0.code == 51 }.count <= 1)
+    }
+    for release in [true, false] {
+        let fixture = LayoutRunFixture(table: table)
+        try fixture.type("ghbdtn")
+        fixture.option()
+        let action = LayoutInputAdmission.action(type: .flagsChanged, code: 58, flags: release ? [] : .maskAlternate, busy: true, selection: false)
+        if action == .cancelOperation { fixture.reset() }
+        fixture.advance()
+        expectEqual(fixture.text, release ? "existing: привет" : "existing: ghbdtn")
+    }
+    for trailingSpace in [false, true] {
+        let fixture = LayoutRunFixture(table: table)
+        fixture.language = .russian
+        try fixture.type("ся. ")
+        fixture.reset()
+        fixture.language = .english
+        let keys: [UInt16] = [35, 3, 43, 40, 47, 4, 17, 16, 38]
+        for code in keys {
+            fixture.state.keyDown(code, flags: [], table: table)
+            _ = fixture.send(LayoutStroke(code))
+        }
+        expectEqual(fixture.text, "existing: ся. pf,k.htyj")
+        expectEqual(fixture.state.word.strokes.map(\.code), keys)
+        if trailingSpace {
+            let word = try require(fixture.type(" "))
+            check(!LayoutDecision.shouldConvert(word, current: .english, table: table) { _, _ in false })
+        }
+        var gesture = OptionGesture()
+        check(!gesture.flags(.maskAlternate, keyCode: 58))
+        check(gesture.flags([], keyCode: 58))
+        fixture.sent.removeAll()
+        fixture.option()
+        fixture.advance()
+        expectEqual(fixture.text, "existing: ся. заблюрено" + (trailingSpace ? " " : ""))
+        expectEqual(fixture.language, .russian)
+        expectEqual(fixture.sent.filter { $0.code == 51 }.count, keys.count + (trailingSpace ? 1 : 0))
+        expectEqual(fixture.selections, 0)
+        fixture.option()
+        fixture.advance()
+        expectEqual(fixture.text, "existing: ся. pf,k.htyj" + (trailingSpace ? " " : ""))
+    }
     for flags: CGEventFlags in [.maskAlphaShift, .maskShift] {
         let caps = LayoutRunFixture(table: table)
         try caps.type("ghbdtn vbh", flags: flags)
@@ -138,7 +192,13 @@ func layoutRunChecks(table: LayoutTable) throws {
         mixed.sent.removeAll()
         mixed.option()
         mixed.advance()
-        expectEqual(mixed.text, "existing: " + table.string(all, in: .english))
+        if next == " " {
+            expectEqual(mixed.text, "existing: hello привет  ")
+            expectEqual(mixed.selections, 1)
+            check(all.isEmpty)
+        } else {
+            expectEqual(mixed.text, "existing: " + table.string(all, in: .english))
+        }
         expectEqual(mixed.sent.filter { $0.code == 51 }.count, all.count)
     }
 

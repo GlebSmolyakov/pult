@@ -13,7 +13,13 @@ public struct LayoutTypingState {
         let stroke = LayoutStroke(code, flags: flags)
         return keyDown(stroke, letter: table.isLetter(stroke), text: table.isText(stroke), boundary: table.isBoundary(stroke))
     }
+    public static func maySubstitute(_ previous: LayoutStroke?, _ next: LayoutStroke) -> Bool {
+        guard let previous else { return false }
+        return previous.code == 49 && next.code == 49 || previous.code == 27 && next.code == 27 && !previous.shift && !next.shift
+    }
+    public func maySubstitute(_ next: LayoutStroke) -> Bool { Self.maySubstitute(strokes.last, next) }
     @discardableResult public mutating func keyDown(_ stroke: LayoutStroke, letter: Bool, text: Bool = true, boundary: Bool = false) -> [LayoutStroke]? {
+        if maySubstitute(stroke) { reset(); return nil }
         if stroke.code == 51 {
             word.backspace()
             if !strokes.isEmpty { strokes.removeLast() }

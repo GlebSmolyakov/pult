@@ -172,15 +172,16 @@ public struct LayoutWordState {
 public struct OptionGesture {
     private var down = false
     private var clean = false
+    public private(set) var rejection: LayoutLogEvent?
     public init() {}
-    public mutating func cancel() { clean = false }
-    public mutating func reset() { down = false; clean = false }
+    public mutating func cancel() { clean = false; rejection = .notSingle }
+    public mutating func reset() { down = false; clean = false; rejection = nil }
     public mutating func flags(_ flags: CGEventFlags, keyCode: UInt16? = nil) -> Bool {
         self.flags(option: flags.contains(.maskAlternate), other: keyCode == 57 || !flags.intersection([.maskCommand, .maskControl, .maskShift, .maskSecondaryFn]).isEmpty)
     }
     public mutating func flags(option: Bool, other: Bool) -> Bool {
-        if option && !down { clean = !other }
-        if other { clean = false }
+        if option && !down { clean = !other; rejection = nil }
+        if other { clean = false; rejection = .otherModifier }
         let fire = down && !option && clean && !other
         down = option
         if !option { clean = false }

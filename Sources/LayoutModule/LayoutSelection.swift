@@ -43,8 +43,10 @@ public final class LayoutSelection {
     private let later: (Double, @escaping () -> Void) -> Void
     private let now: () -> TimeInterval
     private let read: Reader
+    private let report: (LayoutLogEvent) -> Void
     private var finished = false
-    public init(board: LayoutPasteboard, quiet: QuietPasteboard = .shared, historyHook: ClipboardHistoryHook = .shared, later: @escaping (Double, @escaping () -> Void) -> Void = { delay, body in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: body) }, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, read: Reader? = nil) {
+    public init(board: LayoutPasteboard, quiet: QuietPasteboard = .shared, historyHook: ClipboardHistoryHook = .shared, later: @escaping (Double, @escaping () -> Void) -> Void = { delay, body in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: body) }, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, read: Reader? = nil, report: @escaping (LayoutLogEvent) -> Void = LayoutDiagnostics.emit) {
+        self.report = report
         self.historyHook = historyHook
         self.board = board; self.quiet = quiet; self.later = later; self.now = now
         self.read = read ?? { work, done in
@@ -71,42 +73,58 @@ public final class LayoutSelection {
         return text
     }
     public func run(valid: @escaping () -> Bool, send: @escaping (UInt16) -> Bool, transform: @escaping (String) -> String, pasted: @escaping () -> Void, completion: @escaping () -> Void) {
-        guard valid() else { completion(); return }
+        guard valid() else { report(.selectionContext); completion(); return }
         let initial = board.count
         historyHook.captureCurrent()
-        guard valid(), board.count == initial, quiet.begin() else { completion(); return }
+        guard valid() else { report(.selectionContext); completion(); return }
+        guard board.count == initial else { report(.selectionClipboard); completion(); return }
+        guard quiet.begin() else { report(.selectionUnavailable); completion(); return }
         let deadline = now() + 0.25
-        let finish = { [self] in
+        let finish: (LayoutLogEvent) -> Void = { [self] reason in
             guard !finished else { return }
             finished = true
+            report(reason)
+            if reason == .noChange { report(.empty) }
             quiet.end()
             completion()
         }
-        guard send(8) else { finish(); return }
-        later(0.25, finish)
+        guard send(8) else { finish(.selectionSend); return }
+        later(0.25) { [self] in
+            guard !finished else { return }
+            finish(!valid() ? .selectionContext : board.count == initial ? .noChange : .selectionTimeout)
+        }
         poll(initial: initial, deadline: deadline, valid: valid, send: send, transform: transform, pasted: pasted, finish: finish)
     }
-    private func poll(initial: Int, deadline: TimeInterval, valid: @escaping () -> Bool, send: @escaping (UInt16) -> Bool, transform: @escaping (String) -> String, pasted: @escaping () -> Void, finish: @escaping () -> Void) {
+    private func poll(initial: Int, deadline: TimeInterval, valid: @escaping () -> Bool, send: @escaping (UInt16) -> Bool, transform: @escaping (String) -> String, pasted: @escaping () -> Void, finish: @escaping (LayoutLogEvent) -> Void) {
         later(min(0.01, max(0, deadline - now()))) { [self] in
             guard !finished else { return }
-            guard valid(), now() < deadline else { finish(); return }
+            guard valid() else { finish(.selectionContext); return }
+            guard now() < deadline else { finish(board.count == initial ? .noChange : .selectionTimeout); return }
             let copied = board.count
             if copied == initial {
                 poll(initial: initial, deadline: deadline, valid: valid, send: send, transform: transform, pasted: pasted, finish: finish)
                 return
             }
-            guard copied == initial + 1 else { finish(); return }
+            guard copied == initial + 1 else { finish(.selectionClipboard); return }
             quiet.record(copied)
             read({ [board] in board.selection() }) { [self] items in
                 guard !finished else { return }
-                guard valid(), now() < deadline, board.count == copied, let items, let text = Self.selectedText(items) else { finish(); return }
+                guard valid() else { finish(.selectionContext); return }
+                guard now() < deadline else { finish(.selectionTimeout); return }
+                guard board.count == copied else { finish(.selectionClipboard); return }
+                guard let items, let text = Self.selectedText(items) else { finish(.selectionText); return }
                 let converted = transform(text)
-                guard valid(), board.count == copied else { finish(); return }
+                guard valid() else { finish(.selectionContext); return }
+                guard board.count == copied else { finish(.selectionClipboard); return }
                 let success = board.writeText(converted)
                 let written = board.count
                 quiet.record(written)
-                if success, valid(), board.count == written, send(9) { pasted() }
-                finish()
+                guard success else { finish(.selectionWrite); return }
+                guard valid() else { finish(.selectionContext); return }
+                guard board.count == written else { finish(.selectionClipboard); return }
+                guard send(9) else { finish(.selectionSend); return }
+                pasted()
+                finish(.converted)
             }
         }
     }
