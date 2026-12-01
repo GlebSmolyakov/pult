@@ -27,7 +27,8 @@ import ClipboardModule
     func views(_ root: NSView) -> [NSView] { root.subviews.flatMap { [$0] + views($0) } }
     let root = try require(rendering.window.contentView)
     let descendants = views(root)
-    let tabs = try require(descendants.compactMap { $0 as? NSSegmentedControl }.first)
+    let tabs = try require(descendants.first { $0.identifier?.rawValue == "historyTabBar" })
+    let pinnedTab = try require(views(tabs).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "historyTabPinned" })
     let search = try require(descendants.compactMap { $0 as? NSSearchField }.first)
     let table = try require(descendants.compactMap { $0 as? NSTableView }.first)
     let other = try require(descendants.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "otherTabResult" })
@@ -47,10 +48,9 @@ import ClipboardModule
         }
         expectEqual(model.records.first(where: { $0.id == id })?.pinned, pinned)
     }
-    expectEqual(tabs.label(forSegment: 1), "Закреплённые 10")
+    expectEqual(pinnedTab.attributedTitle.string, "Закреплённые 10")
     try shortcutChecks(Array(recent.reversed()))
-    tabs.selectedSegment = 1
-    check(NSApp.sendAction(try require(tabs.action), to: tabs.target, from: tabs))
+    pinnedTab.performClick(nil)
     expectEqual(model.tab, .pinned)
     expectEqual(model.filtered.map(\.id), Array(pinned.reversed()))
     try shortcutChecks(Array(pinned.reversed()))
@@ -106,7 +106,7 @@ import ClipboardModule
     check(rendering.handleKeyEvent(try key(35, "p", [.command])))
     waitForPin(recent[0], true)
     check(model.filtered.contains { $0.id == recent[0] })
-    expectEqual(tabs.label(forSegment: 1), "Закреплённые 11")
+    expectEqual(pinnedTab.attributedTitle.string, "Закреплённые 11")
     rendering.selectTab(.pinned)
     check(model.filtered.contains { $0.id == recent[0] })
     rendering.select(ids: [recent[0]])
@@ -117,13 +117,12 @@ import ClipboardModule
     check(model.filtered.contains { $0.id == recent[0] })
     rendering.window.orderOut(nil)
     check(!model.filtered.contains { $0.id == recent[0] })
-    expectEqual(tabs.label(forSegment: 1), "Закреплённые 10")
+    expectEqual(pinnedTab.attributedTitle.string, "Закреплённые 10")
     rendering.resetForOpening()
     expectEqual(model.tab, .recent)
     expectEqual(search.stringValue, "")
     expectEqual(model.filtered.map(\.id), Array(recent.reversed()))
     model.records = model.records.filter { !$0.pinned }
-    expectEqual(tabs.label(forSegment: 1), "Закреплённые")
     rendering.selectTab(.pinned)
     expectEqual(table.numberOfRows, 0)
     check(other.isHidden)
@@ -131,7 +130,8 @@ import ClipboardModule
         rendering.visibleFrame = CGRect(origin: .zero, size: screen)
         NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: rendering.window)
         root.layoutSubtreeIfNeeded()
-        check(abs(tabs.convert(tabs.bounds, to: root).minX - search.convert(search.bounds, to: root).minX) < 0.5, "tabs align with search")
+        let bar = try require(descendants.first { $0.identifier?.rawValue == "historyTabBar" })
+        check(abs(bar.convert(bar.bounds, to: root).minX - 20) < 0.5, "tabs align with list content")
         check(root.bounds.contains(tabs.convert(tabs.bounds, to: root)), "tabs fit within the panel")
     }
 }

@@ -52,6 +52,7 @@ MainActor.assumeIsolated {
         ("history interactions", historyInteractionChecks),
         ("history retention", historyRetentionChecks),
         ("history tabs", historyTabChecks),
+        ("history capsule tabs and opaque background", historyCapsuleTabChecks),
         ("history usage", historyUsageChecks),
         ("history presentation", historyPresentationChecks),
         ("actions", actionChecks), ("snippets", snippetChecks), ("snippet search", snippetSearchChecks),

@@ -91,17 +91,13 @@ import PultSettingsUI
     let root = try require(rendering.window.contentView)
     let table = try require(views(root).compactMap { $0 as? NSTableView }.first)
     root.layoutSubtreeIfNeeded()
-    let tabs = try require(views(root).compactMap { $0 as? NSSegmentedControl }.first { $0.identifier?.rawValue == "historyTabs" })
-    let artwork = try require(tabs.subviews.last)
-    for fraction in [0.25, 0.75] {
-        let point = NSPoint(x: tabs.bounds.width * fraction, y: tabs.bounds.midY)
-        check(artwork.hitTest(artwork.convert(point, from: tabs)) == nil, "tab artwork passes clicks to the native control")
-        let hit = try require(tabs.hitTest(tabs.convert(point, to: tabs.superview)))
-        check(hit !== artwork && (hit === tabs || hit.isDescendant(of: tabs)))
-    }
+    let tabs = try require(views(root).first { $0.identifier?.rawValue == "historyTabBar" })
     for tab in [HistoryTab.pinned, .recent] {
-        tabs.selectedSegment = tab.rawValue
-        check(NSApp.sendAction(try require(tabs.action), to: tabs.target, from: tabs))
+        let button = try require(views(tabs).compactMap { $0 as? NSButton }.first { $0.tag == tab.rawValue })
+        let point = NSPoint(x: button.bounds.midX, y: button.bounds.midY)
+        let hit = try require(button.hitTest(button.convert(point, to: button.superview)))
+        check(hit === button || hit.isDescendant(of: button))
+        button.performClick(nil)
         expectEqual(model.tab, tab)
     }
     func waitForPin(_ id: Int64, _ value: Bool) throws {

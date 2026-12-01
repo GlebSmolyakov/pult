@@ -147,62 +147,117 @@ private final class PreviewRequests: @unchecked Sendable {
     }
 }
 
-@MainActor private final class HistoryTabs: NSSegmentedControl {
-    private let artwork = HistoryTabsArtwork()
+@MainActor private final class HistoryTabs: NSControl {
+    private var buttons: [HistoryTabButton] = []
+    var selectedTab: HistoryTab = .recent { didSet { updateSelection() } }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
-        artwork.control = self
-        artwork.autoresizingMask = [.width, .height]
-        artwork.wantsLayer = true
-        artwork.layer?.zPosition = 1
-        artwork.setAccessibilityElement(false)
-        addSubview(artwork)
+        identifier = NSUserInterfaceItemIdentifier("historyTabBar")
+        for (index, title) in ["Недавние", "Закреплённые"].enumerated() {
+            let button = HistoryTabButton(title: title)
+            button.tag = index
+            button.identifier = NSUserInterfaceItemIdentifier(index == 0 ? "historyTabRecent" : "historyTabPinned")
+            button.target = self
+            button.action = #selector(changed(_:))
+            buttons.append(button)
+            addSubview(button)
+        }
+        updateSelection()
     }
     required init?(coder: NSCoder) { fatalError() }
-    override var selectedSegment: Int { didSet { artwork.needsDisplay = true } }
-    override func setLabel(_ label: String, forSegment segment: Int) {
-        super.setLabel(label, forSegment: segment)
-        artwork.needsDisplay = true
+
+    func updatePinnedCount(_ value: Int) {
+        buttons[1].count = value
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: buttons.reduce(0) { $0 + $1.intrinsicContentSize.width } + 16, height: 24)
     }
     override func layout() {
         super.layout()
-        if subviews.last !== artwork { addSubview(artwork, positioned: .above, relativeTo: nil) }
-        artwork.frame = bounds
-        artwork.needsDisplay = true
+        var x: CGFloat = 0
+        for button in buttons {
+            button.frame = NSRect(x: x, y: 0, width: button.intrinsicContentSize.width, height: bounds.height)
+            x = button.frame.maxX + 16
+        }
     }
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        artwork.needsDisplay = true
+    private func updateSelection() {
+        for button in buttons { button.state = button.tag == selectedTab.rawValue ? .on : .off }
+    }
+    @objc private func changed(_ sender: NSButton) {
+        guard let tab = HistoryTab(rawValue: sender.tag) else { return }
+        selectedTab = tab
+        sendAction(action, to: target)
     }
 }
 
-@MainActor private final class HistoryTabsArtwork: NSView {
-    weak var control: NSSegmentedControl?
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func draw(_ dirtyRect: NSRect) {
-        guard let control else { return }
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let font = control.font ?? NSFont.systemFont(ofSize: 11)
-        let widths = (0..<control.segmentCount).map { segment in
-            max(control.width(forSegment: segment), ((control.label(forSegment: segment) ?? "") as NSString).size(withAttributes: [.font: font]).width + 16)
+@MainActor private final class HistoryTabButton: NSButton {
+    private let caption: String
+    var count = 0 { didSet { updateTitle() } }
+    private var hovered = false { didSet { needsDisplay = true } }
+    private var tracking: NSTrackingArea?
+    override var state: NSControl.StateValue { didSet { updateTitle() } }
+    override var allowsVibrancy: Bool { false }
+    override var acceptsFirstResponder: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: ceil(attributedTitle.size().width) + 24, height: 24) }
+
+    init(title: String) {
+        caption = title
+        super.init(frame: .zero)
+        font = .systemFont(ofSize: 13)
+        isBordered = false
+        setButtonType(.pushOnPushOff)
+        setAccessibilityRole(.radioButton)
+        updateTitle()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    private func updateTitle() {
+        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? NSFont.systemFont(ofSize: 13), .foregroundColor: state == .on ? NSColor.labelColor : .secondaryLabelColor]
+        let text = NSMutableAttributedString(string: caption, attributes: attributes)
+        if count > 0 {
+            text.append(NSAttributedString(string: " \(count)", attributes: [.font: font ?? NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor]))
         }
-        let total = widths.reduce(0, +)
-        guard total > 0 else { return }
-        let track = bounds
-        HistoryRowPalette.tabColors(dark: dark, selected: false).background.setFill()
-        NSBezierPath(roundedRect: track, xRadius: 5, yRadius: 5).fill()
-        var x = track.minX
-        for segment in 0..<control.segmentCount {
-            let rect = NSRect(x: x, y: track.minY, width: track.width * widths[segment] / total, height: track.height)
-            let palette = HistoryRowPalette.tabColors(dark: dark, selected: control.isSelected(forSegment: segment))
-            if control.isSelected(forSegment: segment) {
-                palette.background.setFill()
-                NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 4, yRadius: 4).fill()
-            }
-            let text = NSAttributedString(string: control.label(forSegment: segment) ?? "", attributes: [.font: font, .foregroundColor: palette.text])
-            let size = text.size()
-            historyDrawText { text.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2)) }
-            x = rect.maxX
+        attributedTitle = text
+        setAccessibilityLabel(text.string)
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func highlight(_ flag: Bool) { super.highlight(flag); needsDisplay = true }
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        needsDisplay = true
+        return accepted
+    }
+    override func resignFirstResponder() -> Bool {
+        let accepted = super.resignFirstResponder()
+        needsDisplay = true
+        return accepted
+    }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+    override func draw(_ dirtyRect: NSRect) {
+        if state == .on || hovered || isHighlighted {
+            let alpha: CGFloat = isHighlighted ? 0.18 : state == .on ? 0.12 : 0.06
+            NSColor.quaternaryLabelColor.withAlphaComponent(alpha).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+        }
+        let text = attributedTitle
+        let size = text.size()
+        historyDrawText { text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2)) }
+        if window?.firstResponder === self {
+            NSFocusRingPlacement.only.set()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
         }
     }
 }
@@ -382,7 +437,7 @@ private final class PreviewRequests: @unchecked Sendable {
     private let action: (ClipboardAction, ClipRecord) -> Void
     private let applications = SourceApplications()
     private let search = NSSearchField()
-    private let tabs = HistoryTabs()
+    private let tabs = HistoryTabs(frame: .zero)
     private let otherTabResult = HistoryButton(title: "", target: nil, action: nil)
     private let table = HistoryTable()
     private let empty = HistoryLabel(labelWithString: "История пуста")
@@ -477,16 +532,8 @@ private final class PreviewRequests: @unchecked Sendable {
         search.drawsBackground = false
         search.focusRingType = .none
         search.placeholderAttributedString = NSAttributedString(string: "Поиск", attributes: [.font: NSFont.systemFont(ofSize: 16), .foregroundColor: historySecondaryTextColor])
-        tabs.segmentCount = 2
-        tabs.setLabel("Недавние", forSegment: 0)
-        tabs.setLabel("Закреплённые", forSegment: 1)
-        tabs.trackingMode = .selectOne
-        tabs.controlSize = .small
-        tabs.segmentStyle = .automatic
-        tabs.font = .systemFont(ofSize: 11)
         tabs.target = self
         tabs.action = #selector(changeTab)
-        tabs.identifier = NSUserInterfaceItemIdentifier("historyTabs")
         otherTabResult.font = .systemFont(ofSize: 11)
         otherTabResult.isBordered = false
         otherTabResult.contentTintColor = .linkColor
@@ -586,7 +633,7 @@ private final class PreviewRequests: @unchecked Sendable {
             appearanceButton.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -4), appearanceButton.centerYAnchor.constraint(equalTo: search.centerYAnchor), appearanceButton.widthAnchor.constraint(equalToConstant: 28), appearanceButton.heightAnchor.constraint(equalToConstant: 28),
             magnifier.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 21), magnifier.centerYAnchor.constraint(equalTo: search.centerYAnchor), magnifier.widthAnchor.constraint(equalToConstant: 14), magnifier.heightAnchor.constraint(equalToConstant: 14),
             search.topAnchor.constraint(equalTo: content.topAnchor, constant: 10), search.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 52), search.trailingAnchor.constraint(equalTo: appearanceButton.leadingAnchor, constant: -8), search.heightAnchor.constraint(equalToConstant: 28),
-            tabs.leadingAnchor.constraint(equalTo: search.leadingAnchor), tabs.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8), tabs.heightAnchor.constraint(equalToConstant: 24), tabs.trailingAnchor.constraint(lessThanOrEqualTo: search.trailingAnchor),
+            tabs.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20), tabs.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8), tabs.heightAnchor.constraint(equalToConstant: 24), tabs.trailingAnchor.constraint(lessThanOrEqualTo: search.trailingAnchor),
             searchDivider.topAnchor.constraint(equalTo: tabs.bottomAnchor, constant: 8), searchDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor), searchDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor), searchDivider.heightAnchor.constraint(equalToConstant: 0.5),
             actionDivider.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -44), actionDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor), actionDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor), actionDivider.heightAnchor.constraint(equalToConstant: 0.5),
             scroll.topAnchor.constraint(equalTo: searchDivider.bottomAnchor, constant: 4), scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor), scroll.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 21.0 / 44.0), listBottom,
@@ -712,7 +759,7 @@ private final class PreviewRequests: @unchecked Sendable {
     }
 
     @objc private func changeTab() {
-        selectTab(HistoryTab(rawValue: tabs.selectedSegment) ?? .recent)
+        selectTab(tabs.selectedTab)
     }
 
     @objc private func switchToOtherTab() { selectTab(model.tab.other) }
@@ -822,9 +869,9 @@ private final class PreviewRequests: @unchecked Sendable {
         let changedTab = displayedTab != model.tab
         displayedTab = model.tab
         let previous = changedTab ? Set<String>() : Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].key : nil })
-        tabs.selectedSegment = model.tab.rawValue
+        tabs.selectedTab = model.tab
         let pinnedCount = model.pinnedCount
-        tabs.setLabel(pinnedCount == 0 ? "Закреплённые" : "Закреплённые \(pinnedCount)", forSegment: 1)
+        tabs.updatePinnedCount(pinnedCount)
         let clips = model.filtered
         let snippets = model.filteredSnippets
         rows = snippets.isEmpty ? [] : [.heading("Шаблоны")] + snippets.map { .snippet($0) } + (clips.isEmpty ? [] : [.heading("История")])
@@ -1400,16 +1447,20 @@ private final class PreviewRequests: @unchecked Sendable {
     view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
 }
 
-@MainActor private final class HistoryContent: NSVisualEffectView {
+@MainActor private final class HistoryContent: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        material = .popover
-        blendingMode = .behindWindow
-        state = .active
         wantsLayer = true
         layer?.cornerRadius = 16
         layer?.masksToBounds = true
     }
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let component: CGFloat = dark ? 36.0 / 255 : 241.0 / 255
+        NSColor(srgbRed: component, green: component, blue: component, alpha: 1).setFill()
+        bounds.fill()
+    }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
     required init?(coder: NSCoder) { fatalError() }
 }
 

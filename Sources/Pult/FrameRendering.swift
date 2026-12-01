@@ -273,7 +273,7 @@ private final class FrameDefaults: UserDefaults {
                             "rect": [rect.minX * 2, (view.bounds.maxY - rect.maxY) * 2, rect.width * 2, rect.height * 2]]
                 }
             }
-            if isPanel, let tabs = descendants(content).first(where: { $0.identifier?.rawValue == "historyTabs" }) {
+            if isPanel, let tabs = descendants(content).first(where: { $0.identifier?.rawValue == "historyTabBar" }) {
                 let rect = tabs.convert(tabs.bounds, to: content)
                 controlGeometry[name] = ["tabs": [rect.minX * 2, (content.bounds.maxY - rect.maxY) * 2, rect.width * 2, rect.height * 2]]
             }
@@ -296,7 +296,25 @@ private final class FrameDefaults: UserDefaults {
             image.addRepresentation(output)
             return image
         }
-        _ = try capture("01-open")
+        let opening = try capture("01-open")
+        if let image = opening.representations.first as? NSBitmapImageRep,
+           let cropped = image.cgImage?.cropping(to: CGRect(x: 0, y: 0, width: image.pixelsWide, height: 160)),
+           let data = NSBitmapImageRep(cgImage: cropped).representation(using: .png, properties: [:]) {
+            try data.write(to: folder.appendingPathComponent("00-header-2x.png"), options: .atomic)
+        } else { throw FrameError.image }
+        if let pinned = descendants(content).compactMap({ $0 as? NSButton }).first(where: { $0.identifier?.rawValue == "historyTabPinned" }),
+           let search = descendants(content).compactMap({ $0 as? NSSearchField }).first {
+            guard let entered = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: rendering.window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil) else { throw FrameError.image }
+            pinned.mouseEntered(with: entered)
+            _ = try capture("01-tabs-hover")
+            pinned.highlight(true)
+            _ = try capture("01-tabs-pressed")
+            pinned.highlight(false)
+            pinned.mouseExited(with: entered)
+            guard rendering.window.makeFirstResponder(pinned) else { throw FrameError.image }
+            _ = try capture("01-tabs-keyboard-focus")
+            rendering.window.makeFirstResponder(search)
+        }
         if let table = descendants(content).compactMap({ $0 as? NSTableView }).first {
             if let cell = table.view(atColumn: 0, row: 1, makeIfNecessary: true), let field = descendants(cell).compactMap({ $0 as? NSTextField }).first(where: { $0.identifier?.rawValue == "historyTitle" }) {
                 let original = field.attributedStringValue
@@ -446,9 +464,6 @@ private final class FrameDefaults: UserDefaults {
                 ancestor = parent
             }
             if let tabs = view as? NSTabView { result += tabs.tabViewItems.map(\.label) }
-            if let segments = view as? NSSegmentedControl {
-                result += (0..<segments.segmentCount).compactMap { segments.label(forSegment: $0) }
-            }
             if let button = view as? NSButton {
                 if button.imagePosition != .imageOnly, !button.title.isEmpty, button.title != "Button" { result.append(button.title) }
                 return
