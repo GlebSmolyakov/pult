@@ -3,6 +3,12 @@ import Combine
 import ImageIO
 import os
 
+public enum HistoryTab: Int, Sendable {
+    case recent, pinned
+
+    public var other: HistoryTab { self == .recent ? .pinned : .recent }
+}
+
 @MainActor public final class HistoryModel: ObservableObject {
     @Published public var records: [ClipRecord] = [] {
         didSet { clampSelection(); onChange?() }
@@ -13,6 +19,9 @@ import os
         didSet { selectedIndex = 0; onChange?() }
     }
     @Published public var selectedIndex = 0
+    @Published public var tab: HistoryTab = .recent {
+        didSet { selectedIndex = 0; onChange?() }
+    }
     var onChange: (() -> Void)?
     var onFailure: (() -> Void)?
     @Published private var thumbnailRevision = 0
@@ -30,14 +39,20 @@ import os
         failedThumbnails.countLimit = 256
     }
 
-    public var filtered: [ClipRecord] {
+    public var filtered: [ClipRecord] { matchingRecords(in: tab) }
+
+    public var pinnedCount: Int {
+        records.filter { $0.pinned && ($0.expires == nil || $0.expires! > Date().timeIntervalSince1970) }.count
+    }
+
+    public func matchingRecords(in tab: HistoryTab) -> [ClipRecord] {
         let words = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         return records.filter { record in
+            guard record.pinned == (tab == .pinned) else { return false }
             guard record.expires == nil || record.expires! > Date().timeIntervalSince1970 else { return false }
             let text = String(record.text.prefix(4000))
             return words.allSatisfy { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
         }.sorted {
-            if $0.pinned != $1.pinned { return $0.pinned }
             if $0.used != $1.used { return $0.used > $1.used }
             return $0.id > $1.id
         }

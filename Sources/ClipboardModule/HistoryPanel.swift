@@ -260,6 +260,8 @@ private final class PreviewRequests: @unchecked Sendable {
     private let action: (ClipboardAction, ClipRecord) -> Void
     private let applications = SourceApplications()
     private let search = NSSearchField()
+    private let tabs = NSSegmentedControl(labels: ["Недавние", "Закреплённые"], trackingMode: .selectOne, target: nil, action: nil)
+    private let otherTabResult = HistoryButton(title: "", target: nil, action: nil)
     private let table = HistoryTable()
     private let empty = HistoryLabel(labelWithString: "История пуста")
     private let emptyHint = HistoryLabel(wrappingLabelWithString: "")
@@ -290,6 +292,8 @@ private final class PreviewRequests: @unchecked Sendable {
     private var contentWidth: NSLayoutConstraint!
     private var contentHeight: NSLayoutConstraint!
     private var fitting = false
+    private var displayedTab: HistoryTab = .recent
+    private var listBottom: NSLayoutConstraint!
     var visibleFrameForRendering: CGRect?
     var rendersOffscreen = false
     private(set) var previewPending = false
@@ -333,6 +337,18 @@ private final class PreviewRequests: @unchecked Sendable {
         search.drawsBackground = false
         search.focusRingType = .none
         search.placeholderAttributedString = NSAttributedString(string: "Поиск", attributes: [.font: NSFont.systemFont(ofSize: 16), .foregroundColor: historySecondaryTextColor])
+        tabs.controlSize = .small
+        tabs.segmentStyle = .automatic
+        tabs.font = .systemFont(ofSize: 11)
+        tabs.target = self
+        tabs.action = #selector(changeTab)
+        tabs.identifier = NSUserInterfaceItemIdentifier("historyTabs")
+        otherTabResult.font = .systemFont(ofSize: 11)
+        otherTabResult.isBordered = false
+        otherTabResult.contentTintColor = .linkColor
+        otherTabResult.target = self
+        otherTabResult.action = #selector(switchToOtherTab)
+        otherTabResult.identifier = NSUserInterfaceItemIdentifier("otherTabResult")
         table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("clip")))
         table.headerView = nil
         table.style = .plain
@@ -394,7 +410,7 @@ private final class PreviewRequests: @unchecked Sendable {
         destinationName.lineBreakMode = .byTruncatingTail
         compressible(destinationName)
         destinationIcon.imageScaling = .scaleProportionallyDown
-        for view in [search, scroll, divider, preview, metadata, previewHeading] { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
+        for view in [search, tabs, otherTabResult, scroll, divider, preview, metadata, previewHeading] { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
         buttons.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(buttons)
         destination.translatesAutoresizingMaskIntoConstraints = false
@@ -420,12 +436,15 @@ private final class PreviewRequests: @unchecked Sendable {
         emptyLeftCenter = emptyBlock.centerXAnchor.constraint(equalTo: scroll.centerXAnchor)
         emptyFullCenter = emptyBlock.centerXAnchor.constraint(equalTo: content.centerXAnchor)
         for view in [search, scroll, empty, preview, metadata] { compressible(view) }
+        listBottom = scroll.bottomAnchor.constraint(equalTo: actionDivider.topAnchor, constant: -4)
         NSLayoutConstraint.activate([
             magnifier.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 21), magnifier.centerYAnchor.constraint(equalTo: search.centerYAnchor), magnifier.widthAnchor.constraint(equalToConstant: 14), magnifier.heightAnchor.constraint(equalToConstant: 14),
             search.topAnchor.constraint(equalTo: content.topAnchor, constant: 10), search.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 52), search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20), search.heightAnchor.constraint(equalToConstant: 28),
-            searchDivider.topAnchor.constraint(equalTo: content.topAnchor, constant: 48), searchDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor), searchDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor), searchDivider.heightAnchor.constraint(equalToConstant: 0.5),
+            tabs.leadingAnchor.constraint(equalTo: search.leadingAnchor), tabs.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8), tabs.heightAnchor.constraint(equalToConstant: 24), tabs.trailingAnchor.constraint(lessThanOrEqualTo: search.trailingAnchor),
+            searchDivider.topAnchor.constraint(equalTo: tabs.bottomAnchor, constant: 8), searchDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor), searchDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor), searchDivider.heightAnchor.constraint(equalToConstant: 0.5),
             actionDivider.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -44), actionDivider.leadingAnchor.constraint(equalTo: content.leadingAnchor), actionDivider.trailingAnchor.constraint(equalTo: content.trailingAnchor), actionDivider.heightAnchor.constraint(equalToConstant: 0.5),
-            scroll.topAnchor.constraint(equalTo: searchDivider.bottomAnchor, constant: 4), scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor), scroll.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 21.0 / 44.0), scroll.bottomAnchor.constraint(equalTo: actionDivider.topAnchor, constant: -4),
+            scroll.topAnchor.constraint(equalTo: searchDivider.bottomAnchor, constant: 4), scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor), scroll.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 21.0 / 44.0), listBottom,
+            otherTabResult.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16), otherTabResult.trailingAnchor.constraint(lessThanOrEqualTo: scroll.trailingAnchor, constant: -16), otherTabResult.bottomAnchor.constraint(equalTo: actionDivider.topAnchor, constant: -8), otherTabResult.heightAnchor.constraint(equalToConstant: 16),
             emptyLeftCenter, emptyBlock.centerYAnchor.constraint(equalTo: scroll.centerYAnchor), emptyWidth, emptyBlock.widthAnchor.constraint(lessThanOrEqualToConstant: 320), emptyBlock.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor, constant: -48), emptyHint.widthAnchor.constraint(equalTo: emptyBlock.widthAnchor),
             divider.leadingAnchor.constraint(equalTo: scroll.trailingAnchor), divider.topAnchor.constraint(equalTo: searchDivider.bottomAnchor), divider.bottomAnchor.constraint(equalTo: actionDivider.topAnchor), divider.widthAnchor.constraint(equalToConstant: 0.5),
             metadata.leadingAnchor.constraint(equalTo: divider.trailingAnchor, constant: 20), metadata.topAnchor.constraint(equalTo: searchDivider.bottomAnchor, constant: 20), metadata.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20), metadata.heightAnchor.constraint(equalToConstant: 14),
@@ -452,8 +471,7 @@ private final class PreviewRequests: @unchecked Sendable {
     }
 
     func show() {
-        model.query = ""
-        search.stringValue = ""
+        resetForOpening()
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         if let frame = screen?.visibleFrame { fit(visibleFrame: frame) }
         makeKeyAndOrderFront(nil)
@@ -498,6 +516,22 @@ private final class PreviewRequests: @unchecked Sendable {
         model.query = query
     }
 
+    func resetForOpening() {
+        model.tab = .recent
+        setSearchQuery("")
+    }
+
+    func selectTab(_ tab: HistoryTab) {
+        model.tab = tab
+        makeFirstResponder(search)
+    }
+
+    @objc private func changeTab() {
+        selectTab(HistoryTab(rawValue: tabs.selectedSegment) ?? .recent)
+    }
+
+    @objc private func switchToOtherTab() { selectTab(model.tab.other) }
+
     func selectRecords(ids: [Int64]) {
         let indexes = rows.indices.filter { index in
             if case .clip(let record) = rows[index] { return ids.contains(record.id) }
@@ -519,6 +553,11 @@ private final class PreviewRequests: @unchecked Sendable {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let code = Int(event.keyCode)
         if code == kVK_Escape { orderOut(nil); return true }
+        if code == kVK_Tab, flags.intersection([.command, .control, .option]).isEmpty,
+           firstResponder === table || firstResponder === search || (search.currentEditor() != nil && firstResponder === search.currentEditor()) {
+            switchToOtherTab()
+            return true
+        }
         if flags.contains(.command) {
             let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
             if let number = Int(key), (1...9).contains(number) {
@@ -562,6 +601,7 @@ private final class PreviewRequests: @unchecked Sendable {
         case #selector(NSResponder.moveDownAndModifySelection(_:)): navigate(1, extending: true); return true
         case #selector(NSResponder.insertNewline(_:)): insert(); return true
         case #selector(NSResponder.cancelOperation(_:)): orderOut(nil); return true
+        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)): switchToOtherTab(); return true
         default: return false
         }
     }
@@ -581,17 +621,29 @@ private final class PreviewRequests: @unchecked Sendable {
     }
 
     private func refresh() {
-        let previous = Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].key : nil })
+        let changedTab = displayedTab != model.tab
+        displayedTab = model.tab
+        let previous = changedTab ? Set<String>() : Set(table.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].key : nil })
+        tabs.selectedSegment = model.tab.rawValue
+        let pinnedCount = model.pinnedCount
+        tabs.setLabel(pinnedCount == 0 ? "Закреплённые" : "Закреплённые \(pinnedCount)", forSegment: 1)
+        let clips = model.filtered
         let snippets = model.filteredSnippets
-        rows = snippets.isEmpty ? [] : [.heading("Шаблоны")] + snippets.map { .snippet($0) } + (model.filtered.isEmpty ? [] : [.heading("История")])
-        rows += model.filtered.map { .clip($0) }
+        rows = snippets.isEmpty ? [] : [.heading("Шаблоны")] + snippets.map { .snippet($0) } + (clips.isEmpty ? [] : [.heading("История")])
+        rows += clips.map { .clip($0) }
         refreshing = true
         table.reloadData()
         let restored = IndexSet(rows.indices.filter { rows[$0].selectable && previous.contains(rows[$0].key) })
         if !restored.isEmpty { table.selectRowIndexes(restored, byExtendingSelection: false) }
         else if let first = rows.indices.first(where: { rows[$0].selectable }) { table.selectRowIndexes(IndexSet(integer: first), byExtendingSelection: false) }
         refreshing = false
-        empty.stringValue = model.records.isEmpty && model.query.isEmpty ? "История пуста" : "Ничего не найдено"
+        if changedTab, let first = rows.indices.first(where: { rows[$0].selectable }) { table.scrollRowToVisible(first) }
+        let searching = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let otherCount = searching ? model.matchingRecords(in: model.tab.other).count : 0
+        otherTabResult.isHidden = otherCount == 0
+        otherTabResult.title = "Найдено в «\(model.tab == .recent ? "Закреплённых" : "Недавних")»: \(otherCount)"
+        listBottom.constant = otherCount == 0 ? -4 : -32
+        empty.stringValue = searching ? "Ничего не найдено" : (model.tab == .recent ? "История пуста" : "Нет закреплённых записей")
         empty.isHidden = rows.contains { $0.selectable }
         emptyHint.isHidden = empty.isHidden
         let emptyHistory = model.records.isEmpty && model.query.isEmpty && !empty.isHidden
@@ -599,7 +651,7 @@ private final class PreviewRequests: @unchecked Sendable {
         NSLayoutConstraint.deactivate([emptyLeftCenter, emptyFullCenter])
         (emptyHistory ? emptyFullCenter : emptyLeftCenter).isActive = true
         emptyWidth.constant = emptyHistory ? 320 : 280
-        emptyHint.stringValue = model.query.isEmpty ? "Скопируйте текст, ссылку или изображение — запись появится здесь" : "Попробуйте другое слово или сократите запрос"
+        emptyHint.stringValue = searching ? "Попробуйте другое слово или сократите запрос" : (model.tab == .recent ? "Скопируйте текст, ссылку или изображение — запись появится здесь" : "Закрепите запись через ⌘P или контекстное меню")
         navigationIndex = max(0, table.selectedRow)
         selectionAnchor = navigationIndex
         updatePreview()
@@ -733,9 +785,20 @@ private final class PreviewRequests: @unchecked Sendable {
             item.target = self
             menu.addItem(item)
         }
+        if table.selectedRowIndexes.count == 1, let record = selectedRecord, record.expires == nil {
+            let item = NSMenuItem(title: record.pinned ? "Открепить" : "Закрепить", action: #selector(contextAction(_:)), keyEquivalent: "p")
+            item.keyEquivalentModifierMask = [.command]
+            item.tag = 5
+            item.target = self
+            menu.addItem(item)
+        }
         return menu
     }
     @objc private func contextAction(_ sender: NSMenuItem) {
+        if sender.tag == 5 {
+            if let record = selectedRecord { model.mutate { try $0.setPinned(id: record.id, !record.pinned) } }
+            return
+        }
         if sender.tag == 3 { insert(); return }
         if sender.tag == 4 {
             guard table.selectedRowIndexes.count == 1, let record = selectedRecord, let draft = SnippetDraft(record: record) else { return }

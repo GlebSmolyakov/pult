@@ -10,11 +10,18 @@ import ClipboardModule
     let model = HistoryModel(store: store)
     model.records = try store.list()
     model.query = "  WORLD hELLo  "
-    check(model.filtered.map(\.id) == [a, b])
+    check(model.filtered.map(\.id) == [b])
+    expectEqual(model.matchingRecords(in: .pinned).map(\.id), [a])
+    expectEqual(model.pinnedCount, 1)
+    model.tab = .pinned
+    expectEqual(model.filtered.map(\.id), [a])
     model.query = "absent"
     check(model.filtered.isEmpty)
-    _ = try insert(store, String(repeating: "x", count: 4000) + " hidden", now: 4)
+    model.tab = .recent
+    let long = try insert(store, "visible" + String(repeating: "x", count: 3993) + " hidden", now: 4)
     model.records = try store.list()
+    model.query = "visible"
+    expectEqual(model.filtered.map(\.id), [long])
     model.query = "hidden"
     check(model.filtered.isEmpty)
 }

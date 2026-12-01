@@ -1,0 +1,163 @@
+import AppKit
+import ClipboardModule
+
+@MainActor func historyTabChecks() throws {
+    _ = NSApplication.shared
+    let store = try makeStore()
+    let now = Date().timeIntervalSince1970
+    var recent: [Int64] = []
+    var pinned: [Int64] = []
+    for index in 0..<10 {
+        recent.append(try insert(store, "Недавняя запись \(index)", now: now + Double(index)))
+        let id = try insert(store, "Закреплённая запись \(index)", now: now + Double(index))
+        try store.setPinned(id: id, true)
+        pinned.append(id)
+    }
+    let model = HistoryModel(store: store)
+    model.records = try store.list()
+    expectEqual(model.tab, .recent)
+    expectEqual(model.filtered.map(\.id), Array(recent.reversed()))
+    expectEqual(model.pinnedCount, 10)
+    _ = try insert(store, "Недавняя запись 0", now: now + 20)
+    model.records = try store.list()
+    recent = Array(recent.dropFirst()) + [recent[0]]
+    expectEqual(model.filtered.map(\.id), Array(recent.reversed()))
+    var pastes: [([Int64], Bool)] = []
+    let rendering = HistoryPanelRendering(model: model, visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 900), onPaste: { pastes.append(($0, $1)) })
+    func views(_ root: NSView) -> [NSView] { root.subviews.flatMap { [$0] + views($0) } }
+    let root = try require(rendering.window.contentView)
+    let descendants = views(root)
+    let tabs = try require(descendants.compactMap { $0 as? NSSegmentedControl }.first)
+    let search = try require(descendants.compactMap { $0 as? NSSearchField }.first)
+    let table = try require(descendants.compactMap { $0 as? NSTableView }.first)
+    let other = try require(descendants.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "otherTabResult" })
+    func key(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: rendering.window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+    }
+    func shortcutChecks(_ expected: [Int64]) throws {
+        for number in 1...9 {
+            check(rendering.handleKeyEvent(try key(18, String(number), [.command])))
+            expectEqual(pastes.last?.0, [expected[number - 1]])
+        }
+    }
+    func waitForPin(_ id: Int64, _ pinned: Bool) {
+        let deadline = Date().addingTimeInterval(3)
+        while model.records.first(where: { $0.id == id })?.pinned != pinned && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        expectEqual(model.records.first(where: { $0.id == id })?.pinned, pinned)
+    }
+    expectEqual(tabs.label(forSegment: 1), "Закреплённые 10")
+    try shortcutChecks(Array(recent.reversed()))
+    tabs.selectedSegment = 1
+    check(NSApp.sendAction(try require(tabs.action), to: tabs.target, from: tabs))
+    expectEqual(model.tab, .pinned)
+    expectEqual(model.filtered.map(\.id), Array(pinned.reversed()))
+    try shortcutChecks(Array(pinned.reversed()))
+    rendering.search("Недавняя")
+    check(model.filtered.isEmpty)
+    check(!other.isHidden)
+    expectEqual(other.title, "Найдено в «Недавних»: 10")
+    check(NSApp.sendAction(try require(other.action), to: other.target, from: other))
+    expectEqual(model.tab, .recent)
+    expectEqual(search.stringValue, "Недавняя")
+    expectEqual(table.numberOfRows, 10)
+    check(other.isHidden)
+    rendering.search("Закреплённая запись 2")
+    expectEqual(other.title, "Найдено в «Закреплённых»: 1")
+    check(!other.isHidden)
+    check(NSApp.sendAction(try require(other.action), to: other.target, from: other))
+    expectEqual(model.filtered.map(\.id), [pinned[2]])
+    check(other.isHidden)
+    rendering.search("запись")
+    expectEqual(table.numberOfRows, 10)
+    expectEqual(other.title, "Найдено в «Недавних»: 10")
+    check(!other.isHidden)
+    check(NSApp.sendAction(try require(other.action), to: other.target, from: other))
+    expectEqual(model.tab, .recent)
+    expectEqual(search.stringValue, "запись")
+    expectEqual(table.numberOfRows, 10)
+    expectEqual(other.title, "Найдено в «Закреплённых»: 10")
+    check(!other.isHidden)
+    check(NSApp.sendAction(try require(other.action), to: other.target, from: other))
+    expectEqual(model.tab, .pinned)
+    expectEqual(search.stringValue, "запись")
+    rendering.search("missing")
+    check(other.isHidden)
+    rendering.search("  \n ")
+    check(other.isHidden)
+    rendering.search("")
+    check(rendering.window.makeFirstResponder(search))
+    check(rendering.handleKeyEvent(try key(48, "\t")))
+    expectEqual(model.tab, .recent)
+    check(rendering.window.firstResponder === search.currentEditor(), "Tab returns focus to search")
+    check(rendering.window.makeFirstResponder(table))
+    check(rendering.handleKeyEvent(try key(48, "\t", [.shift])))
+    expectEqual(model.tab, .pinned)
+    check(rendering.window.firstResponder === search.currentEditor(), "Shift-Tab from list returns focus to search")
+    rendering.search("Закреплённая запись 1")
+    _ = try store.saveSnippet(title: "Закреплённая запись 1", text: "Шаблон", hotkey: nil)
+    model.snippets = try store.snippets()
+    check(table.numberOfRows == 4, "matching templates retain their own group on the pinned tab")
+    rendering.selectTab(.recent)
+    check(!other.isHidden && table.numberOfRows == 2, "cross-tab result remains available alongside matching templates")
+    rendering.search("")
+    rendering.select(ids: [recent[0]])
+    check(rendering.handleKeyEvent(try key(35, "p", [.command])))
+    waitForPin(recent[0], true)
+    check(!model.filtered.contains { $0.id == recent[0] })
+    expectEqual(tabs.label(forSegment: 1), "Закреплённые 11")
+    rendering.selectTab(.pinned)
+    check(model.filtered.contains { $0.id == recent[0] })
+    rendering.select(ids: [recent[0]])
+    let menu = try require(rendering.rowMenu())
+    let unpin = try require(menu.items.first { $0.title == "Открепить" })
+    check(NSApp.sendAction(try require(unpin.action), to: unpin.target, from: unpin))
+    waitForPin(recent[0], false)
+    check(!model.filtered.contains { $0.id == recent[0] })
+    expectEqual(tabs.label(forSegment: 1), "Закреплённые 10")
+    rendering.resetForOpening()
+    expectEqual(model.tab, .recent)
+    expectEqual(search.stringValue, "")
+    expectEqual(model.filtered.map(\.id), Array(recent.reversed()))
+    model.records = model.records.filter { !$0.pinned }
+    expectEqual(tabs.label(forSegment: 1), "Закреплённые")
+    rendering.selectTab(.pinned)
+    expectEqual(table.numberOfRows, 0)
+    check(other.isHidden)
+    for screen in [CGSize(width: 1728, height: 1080), CGSize(width: 1024, height: 640)] {
+        rendering.visibleFrame = CGRect(origin: .zero, size: screen)
+        NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: rendering.window)
+        root.layoutSubtreeIfNeeded()
+        check(abs(tabs.convert(tabs.bounds, to: root).minX - search.convert(search.bounds, to: root).minX) < 0.5, "tabs align with search")
+        check(root.bounds.contains(tabs.convert(tabs.bounds, to: root)), "tabs fit within the panel")
+    }
+}
+
+@MainActor func historyUsageChecks() throws {
+    let store = try makeStore()
+    let reused = try insert(store, "Earlier copy", now: 0)
+    _ = try insert(store, "Unused copy", now: 0)
+    let later = try insert(store, "Later copy", now: 200_000)
+    let model = HistoryModel(store: store)
+    model.records = try store.list()
+    expectEqual(model.filtered.first?.id, later)
+    try store.touch(id: reused, now: 200_001)
+    model.records = try store.list()
+    expectEqual(model.filtered.first?.id, reused)
+    expectEqual(model.filtered.first?.used, 200_001)
+    try store.prune(now: 200_002, retentionDays: 1, maxItems: 100)
+    expectEqual(try store.list().map(\.id), [reused, later])
+    try store.setPinned(id: reused, true)
+    let newest = try insert(store, "Newest copy", now: 200_004)
+    model.records = try store.list()
+    expectEqual(model.filtered.map(\.id), [newest, later])
+    try store.setPinned(id: reused, false)
+    model.records = try store.list()
+    expectEqual(model.filtered.map(\.id), [newest, reused, later])
+    expectEqual(model.filtered.first(where: { $0.id == reused })?.used, 200_001)
+    try store.prune(now: 200_005, retentionDays: 1, maxItems: 2)
+    expectEqual(try store.list().map(\.id), [newest, reused])
+    try store.prune(now: 286_402, retentionDays: 1, maxItems: 100)
+    expectEqual(try store.list().map(\.id), [newest])
+}

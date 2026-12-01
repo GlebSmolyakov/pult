@@ -28,10 +28,12 @@ public func historyPanelSize(visibleFrame: CGRect) -> CGSize {
         panel.visibleFrameForRendering = visibleFrame
         panel.setPasteDestination(name: destinationName, bundleID: destinationBundleID)
         panel.fit(visibleFrame: visibleFrame)
-        panel.setSearchQuery("")
+        panel.resetForOpening()
     }
 
     public func search(_ query: String) { panel.setSearchQuery(query) }
+    public func selectTab(_ tab: HistoryTab) { panel.selectTab(tab) }
+    public func resetForOpening() { panel.resetForOpening() }
     public func select(ids: [Int64]) { panel.selectRecords(ids: ids) }
     public func rowMenu() -> NSMenu? { panel.rowMenu() }
     @discardableResult public func handleKeyEvent(_ event: NSEvent) -> Bool { panel.handle(event) }

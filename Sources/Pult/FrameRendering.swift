@@ -259,8 +259,10 @@ private final class FrameDefaults: UserDefaults {
         rendering.select(ids: [model.filtered[0].id])
         _ = try capture("10-onscreen", view: canvas)
         texts["10-onscreen"] = canvas.visibleBackgroundTexts + visibleTexts(content)
-        rendering.select(ids: [model.filtered.first(where: \.pinned)!.id])
+        rendering.selectTab(.pinned)
+        rendering.select(ids: [model.filtered[0].id])
         _ = try capture("11-pinned")
+        _ = try capture("12-pinned-tab")
         let menuDelegate = AppDelegate(settings: settings)
         let menu = "Контекстное меню строки\n" + describeMenu(rendering.rowMenu()) + "\nМеню Пульта\n" + describeMenu(menuDelegate.menuForRendering(settings: settings))
         try menu.write(to: folder.appendingPathComponent("menu.txt"), atomically: true, encoding: .utf8)
@@ -338,6 +340,9 @@ private final class FrameDefaults: UserDefaults {
                 ancestor = parent
             }
             if let tabs = view as? NSTabView { result += tabs.tabViewItems.map(\.label) }
+            if let segments = view as? NSSegmentedControl {
+                result += (0..<segments.segmentCount).compactMap { segments.label(forSegment: $0) }
+            }
             if let button = view as? NSButton {
                 if button.imagePosition != .imageOnly, !button.title.isEmpty, button.title != "Button" { result.append(button.title) }
                 return
