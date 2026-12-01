@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 public struct LayoutCandidate {
     public let original: String
@@ -38,6 +39,18 @@ public struct LayoutReplayStroke: Equatable {
     public let stroke: LayoutStroke
     public let text: String?
     public init(_ stroke: LayoutStroke, text: String? = nil) { self.stroke = stroke; self.text = text }
+    public func rendered(table: LayoutTable, target: LayoutLanguage) -> LayoutReplayStroke {
+        LayoutReplayStroke(stroke, text: text ?? (table.isLetter(stroke) ? table.string([stroke], in: target) : nil))
+    }
+    public func event(keyDown: Bool) -> CGEvent? {
+        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: stroke.code, keyDown: keyDown) else { return nil }
+        event.flags = stroke.flags
+        if let text {
+            let characters = Array(text.utf16)
+            event.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
+        }
+        return event
+    }
 }
 
 public struct LayoutCorrection {
@@ -65,13 +78,28 @@ public struct LayoutCorrection {
         else { cancelled = true }
     }
     public var deletionCount: Int { word.count + (released ? 1 + tail.count : 0) }
-    @discardableResult public func perform(select: () -> Bool, send: (LayoutReplayStroke) -> Bool) -> Bool {
+    @discardableResult public func perform(table: LayoutTable, target: LayoutLanguage, select: () -> Bool, send: (LayoutReplayStroke) -> Bool) -> Bool {
         guard !cancelled, !word.isEmpty, select() else { return false }
         for _ in 0..<deletionCount { if !send(LayoutReplayStroke(LayoutStroke(51))) { return false } }
-        for stroke in word { if !send(LayoutReplayStroke(stroke)) { return false } }
+        for stroke in word {
+            if !send(LayoutReplayStroke(stroke, text: table.string([stroke], in: target))) { return false }
+        }
         if released {
-            for item in [boundary] + tail { if !send(item) { return false } }
+            for item in [boundary] + tail {
+                if !send(item.rendered(table: table, target: target)) { return false }
+            }
         }
         return true
+    }
+}
+
+public enum LayoutCorrectionContext {
+    public static func cancellation(pid: Int32?, currentPID: Int32?, secure: Bool, stale: Bool,
+                                    language: LayoutLanguage?, expected: LayoutLanguage) -> LayoutLogEvent? {
+        guard let pid, pid == currentPID else { return .correctionApp }
+        if secure { return .correctionSecure }
+        if stale { return .correctionStale }
+        if language != expected { return .correctionLayout }
+        return nil
     }
 }

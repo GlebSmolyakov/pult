@@ -5,6 +5,7 @@ private final class LayoutRunFixture {
     let table: LayoutTable
     var state = LayoutTypingState()
     var language = LayoutLanguage.english
+    var receiverLanguage: LayoutLanguage?
     var text = "existing: "
     var sent: [LayoutStroke] = []
     var unicodeSent: [String] = []
@@ -16,7 +17,13 @@ private final class LayoutRunFixture {
     func send(_ stroke: LayoutStroke) -> Bool {
         sent.append(stroke)
         if stroke.code == 51 { if !text.isEmpty { text.removeLast() } }
-        else { text += table.string([stroke], in: language) }
+        else { text += table.string([stroke], in: receiverLanguage ?? language) }
+        onSend?()
+        return true
+    }
+    func sendText(_ stroke: LayoutStroke, _ text: String) -> Bool {
+        unicodeSent.append(text)
+        self.text += text
         onSend?()
         return true
     }
@@ -34,15 +41,12 @@ private final class LayoutRunFixture {
         let token = generation
         jobs.append { [self] in
             guard token == generation else { return }
-            let replaced = replacement.perform(select: { self.language = $0; return true }, send: {
+            let replaced = replacement.perform(table: table, select: { self.language = $0; return true }, send: {
                 guard token == self.generation else { return false }
                 return self.send($0)
-            }, sendUnicode: {
+            }, sendText: {
                 guard token == self.generation else { return false }
-                self.unicodeSent.append($0)
-                self.text += $0
-                self.onSend?()
-                return true
+                return self.sendText($0, $1)
             })
             guard token == generation else { return }
             if replaced {
@@ -67,6 +71,7 @@ func layoutRunChecks(table: LayoutTable) throws {
         let fixture = LayoutRunFixture(table: table)
         fixture.language = .russian
         try fixture.type(typed)
+        fixture.receiverLanguage = fixture.language
         let strokes = fixture.state.strokes
         for expected in [converted, typed, converted, typed] {
             fixture.sent.removeAll()
@@ -76,8 +81,8 @@ func layoutRunChecks(table: LayoutTable) throws {
             expectEqual(fixture.text, "existing: " + expected)
             expectEqual(fixture.language, expected == converted ? .english : .russian)
             expectEqual(fixture.sent.filter { $0.code == 51 }.count, deletions)
-            expectEqual(Array(fixture.sent.dropFirst(deletions)), try require(table.strokes(for: "фи", in: .russian)))
-            expectEqual(fixture.unicodeSent, tail)
+            check(fixture.sent.allSatisfy { $0.code == 51 })
+            expectEqual(fixture.unicodeSent, Array(expected == converted ? "ab" : "фи").map(String.init) + tail)
             expectEqual(fixture.state.strokes, strokes)
         }
         expectEqual(fixture.selections, 0)
@@ -178,6 +183,7 @@ func layoutRunChecks(table: LayoutTable) throws {
     for flags: CGEventFlags in [.maskAlphaShift, .maskShift] {
         let caps = LayoutRunFixture(table: table)
         try caps.type("ghbdtn vbh", flags: flags)
+        caps.receiverLanguage = caps.language
         let strokes = caps.state.strokes
         expectEqual(caps.text, "existing: GHBDTN VBH")
         for expected in ["GHBDTN МИР", "GHBDTN VBH", "GHBDTN МИР"] {
@@ -185,7 +191,7 @@ func layoutRunChecks(table: LayoutTable) throws {
             caps.option()
             caps.advance()
             expectEqual(caps.text, "existing: " + expected)
-            expectEqual(caps.sent, Array(repeating: LayoutStroke(51), count: 3) + Array(strokes.suffix(3)))
+            expectEqual(caps.sent, Array(repeating: LayoutStroke(51), count: 3))
             expectEqual(caps.state.strokes, strokes)
         }
     }
@@ -199,7 +205,7 @@ func layoutRunChecks(table: LayoutTable) throws {
 
     let capsUndo = LayoutRunFixture(table: table)
     let capsWord = try require(capsUndo.type("ghbdtn ", flags: .maskAlphaShift))
-    check(LayoutReplacement(word: capsWord, target: .russian, trailingSpace: true).perform(select: { capsUndo.language = $0; return true }, send: capsUndo.send))
+    check(LayoutReplacement(word: capsWord, target: .russian, trailingSpace: true).perform(table: table, select: { capsUndo.language = $0; return true }, send: capsUndo.send, sendText: capsUndo.sendText))
     capsUndo.state.corrected(capsWord, from: .english, space: true)
     expectEqual(capsUndo.text, "existing: ПРИВЕТ ")
     capsUndo.option()
@@ -209,6 +215,7 @@ func layoutRunChecks(table: LayoutTable) throws {
 
     let fixture = LayoutRunFixture(table: table)
     try fixture.type("ghbdtn vbh")
+    fixture.receiverLanguage = fixture.language
     let strokes = fixture.state.strokes
     for expected in ["ghbdtn мир", "ghbdtn vbh", "ghbdtn мир"] {
         fixture.sent.removeAll()
@@ -216,7 +223,7 @@ func layoutRunChecks(table: LayoutTable) throws {
         check(fixture.sent.isEmpty, "replacement waits for injected clock")
         fixture.advance()
         expectEqual(fixture.text, "existing: " + expected)
-        expectEqual(fixture.sent, Array(repeating: LayoutStroke(51), count: 3) + Array(strokes.suffix(3)))
+        expectEqual(fixture.sent, Array(repeating: LayoutStroke(51), count: 3))
         expectEqual(fixture.state.strokes, strokes)
     }
     expectEqual(fixture.language, .russian)
@@ -234,7 +241,7 @@ func layoutRunChecks(table: LayoutTable) throws {
     let corrected = LayoutRunFixture(table: table)
     try corrected.type("hello ")
     let word = try require(corrected.type("ghbdtn "))
-    check(LayoutReplacement(word: word, target: .russian, trailingSpace: true).perform(select: { corrected.language = $0; return true }, send: corrected.send))
+    check(LayoutReplacement(word: word, target: .russian, trailingSpace: true).perform(table: table, select: { corrected.language = $0; return true }, send: corrected.send, sendText: corrected.sendText))
     corrected.state.corrected(word, from: .english, space: true)
     let entire = corrected.state.strokes
     expectEqual(corrected.text, "existing: hello привет ")
@@ -254,7 +261,7 @@ func layoutRunChecks(table: LayoutTable) throws {
         let mixed = LayoutRunFixture(table: table)
         try mixed.type("hello ")
         let candidate = try require(mixed.type("ghbdtn "))
-        check(LayoutReplacement(word: candidate, target: .russian, trailingSpace: true).perform(select: { mixed.language = $0; return true }, send: mixed.send))
+        check(LayoutReplacement(word: candidate, target: .russian, trailingSpace: true).perform(table: table, select: { mixed.language = $0; return true }, send: mixed.send, sendText: mixed.sendText))
         mixed.state.corrected(candidate, from: .english, space: true)
         try mixed.type(next)
         let all = mixed.state.strokes
@@ -336,6 +343,6 @@ func layoutRunChecks(table: LayoutTable) throws {
     capped.state.keyDown(LayoutStroke(51), letter: false)
     capped.option()
     expectEqual(capped.selections, 1)
-    check(!LayoutReplacement(word: Array(repeating: LayoutStroke(0), count: 513), target: .english, trailingSpace: false).perform(select: { _ in check(false); return true }, send: { _ in check(false); return true }))
+    check(!LayoutReplacement(word: Array(repeating: LayoutStroke(0), count: 513), target: .english, trailingSpace: false).perform(table: table, select: { _ in check(false); return true }, send: { _ in check(false); return true }))
     check(!table.isText(LayoutStroke(122)), "function key cannot inflate deletion count")
 }

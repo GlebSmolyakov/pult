@@ -98,28 +98,70 @@ public final class LayoutTable {
     }
     public static func current() -> LayoutLanguage? {
         guard Thread.isMainThread else { return LayoutCurrentSource.shared.value }
-        let value = systemCurrent()
-        LayoutCurrentSource.shared.value = value
-        return value
+        return LayoutCurrentSource.shared.read(systemCurrent)
+    }
+    static func sourceChanged() -> LayoutLanguage? {
+        guard Thread.isMainThread else { return LayoutCurrentSource.shared.value }
+        return LayoutCurrentSource.shared.observe(systemCurrent())
     }
     private static func systemCurrent() -> LayoutLanguage? {
         guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
         return LayoutLanguage(rawValue: Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String)
     }
     @discardableResult public func select(_ language: LayoutLanguage) -> Bool {
-        guard Thread.isMainThread, let source = sources[language], TISSelectInputSource(source) == noErr else { return false }
-        LayoutCurrentSource.shared.value = language
-        return true
+        guard Thread.isMainThread, let source = sources[language] else { return false }
+        return LayoutCurrentSource.shared.select(language) { TISSelectInputSource(source) == noErr }
+    }
+}
+
+public struct LayoutSourceState {
+    public private(set) var value: LayoutLanguage?
+    public private(set) var expected: LayoutLanguage?
+    private var previous: LayoutLanguage?
+    private var deadline: TimeInterval = 0
+    private let now: () -> TimeInterval
+    public init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) { self.now = now }
+    public mutating func selected(_ language: LayoutLanguage) {
+        guard language != value else { return }
+        previous = value
+        value = language
+        expected = language
+        deadline = now() + 0.3
+    }
+    public mutating func read(_ observed: LayoutLanguage?) -> LayoutLanguage? {
+        if expected != nil, observed == previous, now() < deadline { return value }
+        value = observed
+        expected = nil
+        previous = nil
+        return value
+    }
+    public mutating func observe(_ observed: LayoutLanguage?) -> LayoutLanguage? {
+        value = observed
+        expected = nil
+        previous = nil
+        return value
     }
 }
 
 public final class LayoutCurrentSource: @unchecked Sendable {
     public static let shared = LayoutCurrentSource()
-    private let lock = NSLock()
-    private var stored: LayoutLanguage?
-    public var value: LayoutLanguage? {
-        get { lock.lock(); defer { lock.unlock() }; return stored }
-        set { lock.lock(); stored = newValue; lock.unlock() }
+    private let lock = NSRecursiveLock()
+    private var state = LayoutSourceState()
+    public var value: LayoutLanguage? { lock.lock(); defer { lock.unlock() }; return state.value }
+    func read(_ query: () -> LayoutLanguage?) -> LayoutLanguage? {
+        lock.lock(); defer { lock.unlock() }
+        return state.read(query())
+    }
+    func observe(_ language: LayoutLanguage?) -> LayoutLanguage? {
+        lock.lock(); defer { lock.unlock() }
+        return state.observe(language)
+    }
+    func select(_ language: LayoutLanguage, perform: () -> Bool) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let previous = state
+        state.selected(language)
+        guard perform() else { state = previous; return false }
+        return true
     }
 }
 
@@ -194,16 +236,16 @@ public struct LayoutReplacement {
     public let word: [LayoutStroke]
     public let target: LayoutLanguage
     public let trailingSpace: Bool
-    public let tail: [String]
-    public init(word: [LayoutStroke], target: LayoutLanguage, trailingSpace: Bool, tail: [String] = []) {
+    public let tail: [LayoutReplayStroke]
+    public init(word: [LayoutStroke], target: LayoutLanguage, trailingSpace: Bool, tail: [LayoutReplayStroke] = []) {
         self.word = word; self.target = target; self.trailingSpace = trailingSpace; self.tail = tail
     }
-    @discardableResult public func perform(select: (LayoutLanguage) -> Bool, send: (LayoutStroke) -> Bool, sendUnicode: (String) -> Bool = { _ in false }) -> Bool {
+    @discardableResult public func perform(table: LayoutTable, select: (LayoutLanguage) -> Bool, send: (LayoutStroke) -> Bool, sendText: (LayoutStroke, String) -> Bool = { _, _ in false }) -> Bool {
         guard !word.isEmpty, word.count + tail.count <= 512, select(target) else { return false }
         for _ in 0..<(word.count + tail.count + (trailingSpace ? 1 : 0)) { if !send(LayoutStroke(51)) { return false } }
-        for stroke in word { if !send(stroke) { return false } }
+        for stroke in word { if !sendText(stroke, table.string([stroke], in: target)) { return false } }
         if trailingSpace && !send(LayoutStroke(49)) { return false }
-        for text in tail { if !sendUnicode(text) { return false } }
+        for item in tail { if !sendText(item.stroke, item.text ?? table.string([item.stroke], in: target)) { return false } }
         return true
     }
 }

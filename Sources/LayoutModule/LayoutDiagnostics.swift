@@ -39,11 +39,28 @@ public enum LayoutLogEvent: String, CaseIterable {
     case convert = "boundary: convert"
     case released = "correction: released late"
     case applied = "correction: applied"
-    case correctionContext = "correction: cancelled context changed"
+    case correctionApp = "correction: cancelled app changed"
+    case correctionLayout = "correction: cancelled layout changed by user"
+    case correctionSecure = "correction: cancelled secure input"
+    case correctionStale = "correction: cancelled stale"
     case correctionInput = "correction: cancelled input changed"
     case correctionBoundary = "correction: cancelled boundary or limit"
-    case correctionSend = "correction: cancelled replacement failed"
     case correctionWatchdog = "correction: cancelled watchdog"
+    case toggleFailedStale = "toggle: failed stale operation"
+    case toggleFailedGeneration = "toggle: failed generation"
+    case toggleFailedApp = "toggle: failed app changed"
+    case toggleFailedLayout = "toggle: failed layout mismatch"
+    case toggleFailedSelect = "toggle: failed select"
+    case toggleFailedSend = "toggle: failed send"
+    case toggleFailedSecure = "toggle: failed secure"
+    case correctionFailedStale = "correction: failed stale operation"
+    case correctionFailedGeneration = "correction: failed generation"
+    case correctionFailedApp = "correction: failed app changed"
+    case correctionFailedLayout = "correction: failed layout mismatch"
+    case correctionFailedSelect = "correction: failed select"
+    case correctionFailedSend = "correction: failed send"
+    case correctionFailedSecure = "correction: failed secure"
+    case toggleApplied = "toggle: applied"
     case optionTap = "option tap"
     case undo = "option: undo autocorrect"
     case toggle = "option: toggle word"
@@ -93,5 +110,45 @@ public struct LayoutBusyWatchdog {
         guard self.id == id, let deadline, now >= deadline else { return false }
         self.deadline = nil
         return true
+    }
+}
+
+public enum LayoutReplayFailure: String, CaseIterable {
+    case stale = "stale operation"
+    case generation
+    case app = "app changed"
+    case layout = "layout mismatch"
+    case select
+    case send
+    case secure
+    public var toggleEvent: LayoutLogEvent {
+        switch self {
+        case .stale: return .toggleFailedStale
+        case .generation: return .toggleFailedGeneration
+        case .app: return .toggleFailedApp
+        case .layout: return .toggleFailedLayout
+        case .select: return .toggleFailedSelect
+        case .send: return .toggleFailedSend
+        case .secure: return .toggleFailedSecure
+        }
+    }
+    public var correctionEvent: LayoutLogEvent {
+        switch self {
+        case .stale: return .correctionFailedStale
+        case .generation: return .correctionFailedGeneration
+        case .app: return .correctionFailedApp
+        case .layout: return .correctionFailedLayout
+        case .select: return .correctionFailedSelect
+        case .send: return .correctionFailedSend
+        case .secure: return .correctionFailedSecure
+        }
+    }
+    public static func cancellation(_ reason: LayoutLogEvent) -> Self {
+        switch reason {
+        case .correctionApp: return .app
+        case .correctionSecure: return .secure
+        case .correctionLayout: return .layout
+        default: return .stale
+        }
     }
 }

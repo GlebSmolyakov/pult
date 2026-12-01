@@ -45,7 +45,10 @@ public struct LayoutEventQueue<Event> {
     }
     public mutating func takeTrigger(operation: Int, current: LayoutEventTarget) -> Event? {
         guard isPending, operation == self.operation else { return nil }
-        guard target == current, current.pid != nil else { _ = cancel(replay: false, current: current); return nil }
+        guard target == current, current.pid != nil else {
+            if target?.pid != current.pid || current.pid == nil { _ = cancel(replay: false, current: current) }
+            return nil
+        }
         defer { trigger = nil }
         return trigger
     }
@@ -56,7 +59,10 @@ public struct LayoutEventQueue<Event> {
     }
     public mutating func finish(operation: Int, current: LayoutEventTarget) -> [Event]? {
         guard isPending, operation == self.operation else { return nil }
-        guard target == current, current.pid != nil else { _ = cancel(replay: false, current: current); return nil }
+        guard target == current, current.pid != nil else {
+            if target?.pid != current.pid || current.pid == nil { _ = cancel(replay: false, current: current) }
+            return nil
+        }
         let result = (trigger.map { [$0] } ?? []) + events
         trigger = nil
         target = nil
@@ -66,7 +72,7 @@ public struct LayoutEventQueue<Event> {
         return result
     }
     public mutating func cancel(replay: Bool, current: LayoutEventTarget) -> [Event] {
-        let result = replay && target == current && current.pid != nil ? (trigger.map { [$0] } ?? []) + events : []
+        let result = replay && target?.pid == current.pid && current.pid != nil ? (trigger.map { [$0] } ?? []) + events : []
         operation += 1
         trigger = nil
         target = nil
@@ -77,7 +83,89 @@ public struct LayoutEventQueue<Event> {
     }
 }
 
+public struct LayoutActivation: Equatable {
+    public let pid: Int32?
+    public let epoch: Int
+    public init(pid: Int32?, epoch: Int) { self.pid = pid; self.epoch = epoch }
+    public func recipient(for event: CGEvent) -> LayoutActivation {
+        let target = event.getIntegerValueField(.eventTargetUnixProcessID)
+        return LayoutActivation(pid: target > 0 && target <= Int32.max ? Int32(target) : nil, epoch: epoch)
+    }
+    public func retainedRecipient(for event: CGEvent) -> LayoutActivation {
+        let destination = recipient(for: event)
+        return LayoutActivation(pid: destination.pid ?? pid, epoch: epoch)
+    }
+    public func acceptsTyping(_ event: CGEvent) -> Bool {
+        guard let target = recipient(for: event).pid else { return true }
+        return target == pid
+    }
+}
+
+public struct LayoutActivationGate {
+    public private(set) var waiting = false
+    public init() {}
+    public mutating func permits(_ event: CGEvent, activation: LayoutActivation, retained: Bool, interrupted: Bool = false) -> Bool {
+        guard !waiting else { return false }
+        if !activation.acceptsTyping(event) || !retained && interrupted && activation.recipient(for: event).pid == nil {
+            waiting = true
+            return false
+        }
+        return true
+    }
+    public mutating func confirmed() { waiting = false }
+}
+
+public struct LayoutRetainedQueue<Event> {
+    public private(set) var operation = 0
+    public private(set) var isPending = false
+    private var recipient: LayoutActivation?
+    private var events: [Event] = []
+    public init() {}
+    public mutating func begin(_ events: [Event], recipient: LayoutActivation) -> Int? {
+        guard !isPending, !events.isEmpty, recipient.pid != nil else { return nil }
+        operation += 1
+        self.recipient = recipient
+        self.events = events
+        isPending = true
+        return operation
+    }
+    public mutating func append(_ event: Event, recipient: LayoutActivation, state: inout LayoutTypingState) -> Bool {
+        guard isPending else { return false }
+        state.reset()
+        guard validate(recipient: recipient) else { return false }
+        events.append(event)
+        return true
+    }
+    @discardableResult public mutating func validate(recipient: LayoutActivation) -> Bool {
+        guard isPending else { return false }
+        guard self.recipient == recipient else { cancel(); return false }
+        return true
+    }
+    public mutating func finish(operation: Int, recipient: LayoutActivation) -> (recipient: LayoutActivation, events: [Event])? {
+        guard isPending, self.operation == operation, validate(recipient: recipient), let stored = self.recipient else { return nil }
+        let result = (stored, events)
+        self.recipient = nil
+        events.removeAll()
+        isPending = false
+        return result
+    }
+    public mutating func cancel() {
+        operation += 1
+        recipient = nil
+        events.removeAll()
+        isPending = false
+    }
+}
+
 public enum LayoutEventDelivery {
+    @discardableResult public static func deliverRetained<Event>(_ events: [Event], pid: Int32?, operation: Int, currentOperation: () -> Int, isMainThread: () -> Bool, secure: () -> Bool, currentPID: () -> Int32?, activationEpoch: Int = 0, currentActivationEpoch: () -> Int = { 0 }, send: (Event, Int32) -> Void) -> Bool {
+        guard let pid, isMainThread() else { return false }
+        for event in events {
+            guard currentOperation() == operation, !secure(), currentPID() == pid, currentActivationEpoch() == activationEpoch else { return false }
+            send(event, pid)
+        }
+        return true
+    }
     @discardableResult public static func deliver<Event>(_ events: [Event], target: LayoutEventTarget, current: () -> LayoutEventTarget?, send: (Event, Int32) -> Void) -> Bool {
         guard let pid = target.pid else { return false }
         for event in events {

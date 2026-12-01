@@ -40,7 +40,7 @@ func layoutSafetyChecks(table: LayoutTable) throws {
         plan.append(LayoutReplayStroke(LayoutStroke(code)))
         check(plan.cancelled)
         var sends = 0
-        check(!plan.perform(select: { true }, send: { _ in sends += 1; return true }))
+        check(!plan.perform(table: table, target: .russian, select: { true }, send: { _ in sends += 1; return true }))
         expectEqual(sends, 0)
     }
     var inside = LayoutCorrection(word: word, boundary: LayoutReplayStroke(LayoutStroke(49)), now: 0)
@@ -60,15 +60,15 @@ func layoutSafetyChecks(table: LayoutTable) throws {
     let allowed = { LayoutFrontmost.authorize(100, actual: { actual }, report: { logged.append($0) }) }
     let replacement = LayoutReplacement(word: word, target: .russian, trailingSpace: false)
     var sends = 0
-    check(!replacement.perform(select: { _ in allowed() }, send: { _ in sends += 1; return true }))
+    check(!replacement.perform(table: table, select: { _ in allowed() }, send: { _ in sends += 1; return true }))
     var late = LayoutCorrection(word: word, boundary: LayoutReplayStroke(LayoutStroke(49)), now: 0)
     check(late.release(now: 0.04))
-    check(!late.perform(select: allowed, send: { _ in sends += 1; return true }))
+    check(!late.perform(table: table, target: .russian, select: allowed, send: { _ in sends += 1; return true }))
     expectEqual(sends, 0)
     expectEqual(logged, [.appChanged, .appChanged])
     actual = 100
     check(allowed())
-    check(replacement.perform(select: { _ in allowed() }, send: { _ in guard allowed() else { return false }; sends += 1; return true }))
+    check(replacement.perform(table: table, select: { _ in allowed() }, send: { _ in guard allowed() else { return false }; sends += 1; return true }, sendText: { _, _ in guard allowed() else { return false }; sends += 1; return true }))
     expectEqual(sends, word.count * 2)
     for lateCorrection in [false, true] {
         actual = 100
@@ -86,9 +86,9 @@ func layoutSafetyChecks(table: LayoutTable) throws {
             return true
         }
         if lateCorrection {
-            check(!late.perform(select: select, send: { _ in send() }))
+            check(!late.perform(table: table, target: .russian, select: select, send: { _ in send() }))
         } else {
-            check(!replacement.perform(select: { _ in select() }, send: { _ in send() }))
+            check(!replacement.perform(table: table, select: { _ in select() }, send: { _ in send() }))
         }
         expectEqual(sends, 0)
         expectEqual(logged, [.appChanged])

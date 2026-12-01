@@ -9,11 +9,11 @@ public struct LayoutTypingState {
     public mutating func modifiersChanged(_ flags: CGEventFlags) {
         if !flags.intersection([.maskCommand, .maskControl, .maskSecondaryFn]).isEmpty { reset() }
     }
-    @discardableResult public mutating func keyDown(_ code: UInt16, flags: CGEventFlags, table: LayoutTable, language: LayoutLanguage) -> [LayoutStroke]? {
+    @discardableResult public mutating func keyDown(_ code: UInt16, flags: CGEventFlags, table: LayoutTable, language: LayoutLanguage, literal: String? = nil) -> [LayoutStroke]? {
         guard flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty else { reset(); return nil }
         let stroke = LayoutStroke(code, flags: flags)
         let letter = table.isLetter(stroke)
-        return keyDown(stroke, letter: letter, text: table.isText(stroke), boundary: table.isBoundary(stroke), literal: letter ? nil : table.string([stroke], in: language))
+        return keyDown(stroke, letter: letter, text: table.isText(stroke), boundary: table.isBoundary(stroke), literal: letter ? nil : (literal ?? table.string([stroke], in: language)))
     }
     public static func maySubstitute(_ previous: LayoutStroke?, _ next: LayoutStroke) -> Bool {
         guard let previous else { return false }
@@ -70,7 +70,7 @@ public struct LayoutTypingState {
         guard let last = strokes.lastIndex(where: { table.isLetter($0) }) else { return nil }
         var first = last
         while first > 0 && table.isLetter(strokes[first - 1]) { first -= 1 }
-        let tail = ((last + 1)..<strokes.count).map { literals[$0] ?? table.string([strokes[$0]], in: current) }
+        let tail = ((last + 1)..<strokes.count).map { LayoutReplayStroke(strokes[$0], text: literals[$0] ?? table.string([strokes[$0]], in: current)) }
         return LayoutReplacement(word: Array(strokes[first...last]), target: current.other, trailingSpace: false, tail: tail)
     }
     public mutating func manualCompleted() {

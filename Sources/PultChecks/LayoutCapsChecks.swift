@@ -26,14 +26,14 @@ func layoutCapsChecks(table: LayoutTable) throws {
         var language = LayoutLanguage.english
         var text = original
         var sent: [LayoutStroke] = []
-        check(LayoutReplacement(word: strokes, target: .russian, trailingSpace: false).perform(select: { language = $0; return true }, send: { stroke in
+        check(LayoutReplacement(word: strokes, target: .russian, trailingSpace: false).perform(table: table, select: { language = $0; return true }, send: { stroke in
             sent.append(stroke)
             if stroke.code == 51 { text.removeLast() }
             else { text += table.string([LayoutStroke(stroke.code, flags: stroke.flags)], in: language) }
             return true
-        }))
+        }, sendText: { _, value in text += value; return true }))
         expectEqual(text, alternate)
-        expectEqual(Array(sent.suffix(strokes.count)), strokes)
+        expectEqual(sent, Array(repeating: LayoutStroke(51), count: strokes.count))
     }
     for text in ["iPhone", "McDonald", "camelCase", "gHbdtn", "GhBdTn"] {
         let strokes = try require(table.strokes(for: text, in: .english))

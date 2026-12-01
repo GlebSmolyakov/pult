@@ -10,6 +10,8 @@ func layoutChecks() throws {
     try layoutRunChecks(table: table)
     try layoutCapsChecks(table: table)
     try layoutCorrectionChecks(table: table)
+    try layoutSpaceChecks(table: table)
+    try layoutUnicodeChecks(table: table)
     layoutDiagnosticsChecks()
     try layoutSafetyChecks(table: table)
     let russianWords: Set<String> = ["привет", "как", "будет", "люблю"]
@@ -56,22 +58,25 @@ func layoutChecks() throws {
     expectEqual(state.manualAction, .word)
     var sent: [LayoutStroke] = []
     var selected: LayoutLanguage?
+    var unicode: [String] = []
     let replacement = try require(state.manualReplacement(current: .english))
-    check(replacement.perform(select: { selected = $0; return true }, send: { sent.append($0); return true }))
+    check(replacement.perform(table: table, select: { selected = $0; return true }, send: { sent.append($0); return true }, sendText: { _, text in unicode.append(text); return true }))
     expectEqual(selected, .russian)
-    expectEqual(sent, Array(repeating: LayoutStroke(51), count: 6) + word)
+    expectEqual(sent, Array(repeating: LayoutStroke(51), count: 6))
+    expectEqual(unicode, Array("привет").map(String.init))
     state.corrected(word, from: .english, space: true)
     expectEqual(state.manualAction, .undo)
     sent.removeAll()
     let undo = try require(state.manualReplacement(current: .russian))
-    check(undo.perform(select: { selected = $0; return true }, send: { sent.append($0); return true }))
+    check(undo.perform(table: table, select: { selected = $0; return true }, send: { sent.append($0); return true }, sendText: { _, text in unicode.append(text); return true }))
     expectEqual(selected, .english)
-    expectEqual(sent, Array(repeating: LayoutStroke(51), count: 7) + word + [LayoutStroke(49)])
+    expectEqual(sent, Array(repeating: LayoutStroke(51), count: 7) + [LayoutStroke(49)])
+    expectEqual(unicode, Array("приветghbdtn").map(String.init))
     sent.removeAll()
-    check(!undo.perform(select: { _ in false }, send: { sent.append($0); return true }))
+    check(!undo.perform(table: table, select: { _ in false }, send: { sent.append($0); return true }, sendText: { _, text in unicode.append(text); return true }))
     check(sent.isEmpty, "failed TIS selection never deletes text")
     var attempts = 0
-    check(!undo.perform(select: { _ in true }, send: { _ in attempts += 1; return false }))
+    check(!undo.perform(table: table, select: { _ in true }, send: { _ in attempts += 1; return false }))
     expectEqual(attempts, 1)
 
     state.corrected(word, from: .english, space: false)
@@ -270,11 +275,12 @@ func layoutQueueChecks() {
             let op = queue.begin(target: app, trigger: trigger)
             check(queue.append("typed during wait"))
             active = changed
-            check(queue.takeTrigger(operation: op, current: active) == nil, "held boundary discarded after target/generation change")
+            check(queue.takeTrigger(operation: op, current: active) == nil, "stale operations cannot consume held input")
             check(queue.finish(operation: op, current: active) == nil)
-            check(!queue.isPending)
+            layoutEqual(queue.isPending, changed.pid == app.pid)
+            layoutEqual(queue.cancel(replay: true, current: active), changed.pid == app.pid ? [trigger, "typed during wait"] : [])
             _ = queue.begin(target: app, trigger: trigger)
-            check(queue.cancel(replay: true, current: active).isEmpty, "overflow/cancel cannot replay into different target")
+            layoutEqual(queue.cancel(replay: true, current: active), changed.pid == app.pid ? [trigger] : [], "cancellation preserves held input across generation changes only in the same app")
         }
     }
     active = app
