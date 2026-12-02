@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import os
 import PultCore
 
@@ -31,7 +32,9 @@ public enum LayoutLogEvent: String, CaseIterable {
     case substitution = "run reset: possible substitution"
     case correctionSubstitution = "correction: cancelled possible substitution"
     case unsupported = "run reset: unsupported input"
-    case ineligible = "boundary: skip not eligible"
+    case emptyWord = "boundary: skip empty word"
+    case blockedWord = "boundary: skip blocked word"
+    case ineligible = "boundary: skip ineligible form"
     case excluded = "boundary: skip excluded app"
     case autoOff = "boundary: skip auto off"
     case dictionaryNo = "boundary: skip dictionary no"
@@ -84,10 +87,86 @@ public enum LayoutLogEvent: String, CaseIterable {
     case watchdog = "busy cleared by watchdog"
 }
 
+public enum LayoutEmptyWordReason: String, CaseIterable {
+    case initial = "initial state"
+    case enter = "return"
+    case tab, click, arrow, command, control, option, function, escape, secure, overflow, backspace, boundary
+    case appSwitch = "app switch"
+    case layoutSwitch = "layout switch"
+    case unknownLanguage = "unknown language"
+    case activationAdmission = "activation admission"
+    case activationRetained = "activation retained"
+    case activationReplay = "activation replay"
+    case eventQueueCancelled = "event queue cancelled"
+    case invalidated, substitution, selection, correction, unsupported
+    public static func reset(_ event: LayoutLogEvent?) -> Self {
+        switch event {
+        case .appSwitch, .correctionApp: return .appSwitch
+        case .layoutSwitch, .correctionLayout: return .layoutSwitch
+        case .click: return .click
+        case .secureReset, .correctionSecure: return .secure
+        default: return .invalidated
+        }
+    }
+}
+
+public enum LayoutUnknownLanguageDrops: String, CaseIterable {
+    case none, one
+    case few = "2-4"
+    case many = "5+"
+}
+
+public struct LayoutBoundaryDiagnostic {
+    public let event: LayoutLogEvent
+    public let reason: LayoutEmptyWordReason
+    public let unknownLanguageDrops: LayoutUnknownLanguageDrops
+    public var message: String {
+        guard event == .emptyWord else { return event.rawValue }
+        return "\(event.rawValue) after \(reason.rawValue) unknown language drops=\(unknownLanguageDrops.rawValue)"
+    }
+}
+
 public struct LayoutDiagnostics {
     private static let logger = Logger(subsystem: "local.pult", category: "layout")
     private var inactive: LayoutLogEvent?
+    private var emptyReason: LayoutEmptyWordReason = .initial
+    private var unknownLanguageDrops = 0
     public init() {}
+    public static func ineligible(_ word: LayoutWordState) -> LayoutLogEvent {
+        if word.blocked { return .blockedWord }
+        return word.strokes.isEmpty ? .emptyWord : .ineligible
+    }
+    public func boundary(_ word: LayoutWordState) -> LayoutBoundaryDiagnostic {
+        let drops: LayoutUnknownLanguageDrops = unknownLanguageDrops == 0 ? .none : unknownLanguageDrops == 1 ? .one : unknownLanguageDrops < 5 ? .few : .many
+        return LayoutBoundaryDiagnostic(event: Self.ineligible(word), reason: emptyReason, unknownLanguageDrops: drops)
+    }
+    public mutating func reset(_ reason: LayoutEmptyWordReason) { emptyReason = reason }
+    public mutating func droppedUnknownLanguage(keyDown: Bool) {
+        emptyReason = .unknownLanguage
+        if keyDown { unknownLanguageDrops = min(5, unknownLanguageDrops + 1) }
+    }
+    public mutating func cancelledQueue(hadEvents: Bool, fallback: LayoutEmptyWordReason) {
+        emptyReason = hadEvents ? .eventQueueCancelled : fallback
+    }
+    public mutating func keyDown(_ code: UInt16, flags: CGEventFlags, boundary: Bool, previousCount: Int, previouslyBlocked: Bool, word: LayoutWordState, overflowed: Bool) {
+        if !word.strokes.isEmpty { unknownLanguageDrops = 0 }
+        if flags.contains(.maskCommand) { emptyReason = .command }
+        else if flags.contains(.maskControl) { emptyReason = .control }
+        else if flags.contains(.maskAlternate) { emptyReason = .option }
+        else if flags.contains(.maskSecondaryFn) { emptyReason = .function }
+        else if code == 36 { emptyReason = .enter }
+        else if code == 48 { emptyReason = .tab }
+        else if code == 53 { emptyReason = .escape }
+        else if [123, 124, 125, 126, 115, 119, 116, 121, 117].contains(code) { emptyReason = .arrow }
+        else if overflowed || previousCount == 64 && word.blocked && !previouslyBlocked { emptyReason = .overflow }
+        else if code == 51, previousCount > 0, word.strokes.isEmpty { emptyReason = .backspace }
+        else if boundary || code == 49 {
+            if previousCount > 0 || previouslyBlocked { emptyReason = .boundary }
+        } else if word.strokes.isEmpty, !word.blocked, code != 51 { emptyReason = .unsupported }
+    }
+    public static func emitBoundary(_ diagnostic: LayoutBoundaryDiagnostic) {
+        logger.notice("\(diagnostic.message, privacy: .public)")
+    }
     public static func emitLearning(_ event: LayoutLearningEvent) {
         logger.notice("\(event.rawValue, privacy: .public)")
     }

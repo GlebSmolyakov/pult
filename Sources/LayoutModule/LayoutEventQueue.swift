@@ -27,6 +27,7 @@ public struct LayoutEventQueue<Event> {
     public private(set) var target: LayoutEventTarget?
     private var trigger: Event?
     private var events: [Event] = []
+    public var hasEvents: Bool { trigger != nil || !events.isEmpty }
     public let limit: Int
     public init(limit: Int = 256) { self.limit = limit }
     @discardableResult public mutating func begin(target: LayoutEventTarget, trigger: Event? = nil) -> Int {
