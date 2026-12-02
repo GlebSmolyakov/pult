@@ -66,7 +66,7 @@ func layoutPairChecks(table: LayoutTable) throws {
             }
         }
     }
-    let pairs = [("vs", "мы"), (",s", "бы"), ("pf", "за"), ("bp", "из"), ("b[", "их"), (";t", "же"), ("tot", "еще"), ("j,", "об"), ("dc.", "всю"), (",fu", "баг")]
+    let pairs = [("vs", "мы"), (",s", "бы"), ("pf", "за"), ("bp", "из"), ("b[", "их"), (";t", "же"), ("tot", "еще"), ("j,", "об"), ("dc.", "всю"), (",fu", "баг"), ("ye", "ну"), ("ofc", "щас")]
     expectEqual(LayoutTerms.englishToRussianPairs, Dictionary(uniqueKeysWithValues: pairs))
     for (original, alternate) in pairs {
         let pair = LayoutTokenFixture(table: table, language: .english)
