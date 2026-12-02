@@ -295,6 +295,7 @@ public struct LayoutWordState {
     }
     public mutating func backspace() { undo = nil; if !strokes.isEmpty { strokes.removeLast() } }
     mutating func markMixed() { mixedLayout = true }
+    mutating func blockPrefix() { strokes.removeAll(); blocked = true; undo = nil }
     public mutating func reset() { strokes.removeAll(); mixedLayout = false; blocked = false; undo = nil }
     public mutating func corrected(_ word: [LayoutStroke], from language: LayoutLanguage, space: Bool) {
         reset()
@@ -310,18 +311,28 @@ public struct LayoutWordState {
 }
 
 public struct OptionGesture {
+    private var heldKeys: Set<UInt16> = []
     private var down = false
     private var clean = false
     public private(set) var rejection: LayoutLogEvent?
     public init() {}
-    public mutating func cancel() { clean = false; rejection = .notSingle }
-    public mutating func reset() { down = false; clean = false; rejection = nil }
-    public mutating func flags(_ flags: CGEventFlags, keyCode: UInt16? = nil) -> Bool {
-        self.flags(option: flags.contains(.maskAlternate), other: keyCode == 57 || !flags.intersection([.maskCommand, .maskControl, .maskShift, .maskSecondaryFn]).isEmpty)
+    public mutating func reconcileHeldKeys(isDown: (UInt16) -> Bool) { heldKeys = heldKeys.filter(isDown) }
+    public mutating func observe(_ type: CGEventType, code: UInt16) {
+        if type == .keyDown { heldKeys.insert(code); cancel() }
+        else if type == .keyUp { heldKeys.remove(code) }
     }
-    public mutating func flags(option: Bool, other: Bool) -> Bool {
-        if option && !down { clean = !other; rejection = nil }
+    public mutating func cancel() { clean = false; rejection = .notSingle }
+    public mutating func reset(clearHeldKeys: Bool = false) {
+        down = false; clean = false; rejection = nil
+        if clearHeldKeys { heldKeys.removeAll() }
+    }
+    public mutating func flags(_ flags: CGEventFlags, keyCode: UInt16? = nil, eligible: Bool = true) -> Bool {
+        self.flags(option: flags.contains(.maskAlternate), other: keyCode == 57 || !flags.intersection([.maskCommand, .maskControl, .maskShift, .maskSecondaryFn]).isEmpty, eligible: eligible)
+    }
+    public mutating func flags(option: Bool, other: Bool, eligible: Bool = true) -> Bool {
+        if option && !down { clean = !other && heldKeys.isEmpty; rejection = heldKeys.isEmpty ? nil : .notSingle }
         if other { clean = false; rejection = .otherModifier }
+        if !eligible { clean = false; rejection = .busy }
         let fire = down && !option && clean && !other
         down = option
         if !option { clean = false }

@@ -8,7 +8,7 @@ func layoutSafetyChecks(table: LayoutTable) throws {
         for (code, mask) in modifiers {
             let remaining = CGEventFlags([.maskCommand, .maskControl, .maskShift, .maskAlternate, .maskSecondaryFn]).subtracting(mask)
             let preservesRun = !selection && [54, 55, 59, 62].contains(code)
-            expectEqual(LayoutInputAdmission.action(type: .flagsChanged, code: code, flags: remaining, busy: true, selection: selection), preservesRun ? .normal : .passRelease)
+            expectEqual(LayoutInputAdmission.action(type: .flagsChanged, code: code, flags: remaining, busy: true, selection: selection), !selection ? .normal : .passRelease)
             expectEqual(LayoutInputAdmission.action(type: .flagsChanged, code: code, flags: mask, busy: true, selection: selection), preservesRun ? .normal : .cancelOperation)
         }
         for flags: CGEventFlags in [[], .maskAlphaShift] {
@@ -29,7 +29,7 @@ func layoutSafetyChecks(table: LayoutTable) throws {
         for selection in [false, true] {
             for (code, own, other) in [(left, leftBit, rightBit), (right, rightBit, leftBit)] {
                 let preservesRun = !selection && [54, 55, 59, 62].contains(code)
-                expectEqual(LayoutInputAdmission.action(type: .flagsChanged, code: code, flags: CGEventFlags(rawValue: mask.rawValue | other), busy: true, selection: selection), preservesRun ? .normal : .passRelease)
+                expectEqual(LayoutInputAdmission.action(type: .flagsChanged, code: code, flags: CGEventFlags(rawValue: mask.rawValue | other), busy: true, selection: selection), !selection ? .normal : .passRelease)
                 for bits in [own, own | other] {
                     expectEqual(LayoutInputAdmission.action(type: .flagsChanged, code: code, flags: CGEventFlags(rawValue: mask.rawValue | bits), busy: true, selection: selection), preservesRun ? .normal : .cancelOperation)
                 }

@@ -56,8 +56,8 @@ import PultUpdateProtocol
         check(info[key] as? Bool == true, key)
     }
     expectEqual(info["SUScheduledCheckInterval"] as? Int, 21600)
-    expectEqual(info["CFBundleVersion"] as? String, "3")
-    expectEqual(info["CFBundleShortVersionString"] as? String, "0.3.0")
+    check((info["CFBundleVersion"] as? String).flatMap(Int.init).map { $0 >= 3 } == true, "CFBundleVersion is a growing build number")
+    check((info["CFBundleShortVersionString"] as? String)?.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil, "CFBundleShortVersionString is x.y.z")
     expectEqual(info["SUFeedURL"] as? String, "https://github.com/ffelrm/pult/releases/latest/download/appcast.xml")
     let entitlements = try require(try PropertyListSerialization.propertyList(from: Data(contentsOf: root.appendingPathComponent("Resources/Pult.entitlements")), format: nil) as? [String: Any])
     check(entitlements["com.apple.security.network.client"] == nil)

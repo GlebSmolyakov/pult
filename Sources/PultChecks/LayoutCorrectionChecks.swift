@@ -158,9 +158,9 @@ func layoutCorrectionChecks(table: LayoutTable) throws {
         for code: UInt16 in [58, 58, 61, 61, 58, 58] {
             let action = LayoutInputAdmission.action(type: .flagsChanged, code: code, busy: true, selection: selection)
             if action != .passRelease { held.append(code) }
-            expectEqual(action, .passRelease)
+            expectEqual(action, selection ? .passRelease : .normal)
         }
-        expectEqual(held.count, 0)
+        expectEqual(held.count, selection ? 0 : 6)
         expectEqual(LayoutInputAdmission.action(type: .keyDown, code: 0, busy: true, selection: selection), selection ? .cancelSelection : .cancelOperation)
     }
     expectEqual(LayoutInputAdmission.action(type: .flagsChanged, code: 58, busy: false, selection: false), .normal)

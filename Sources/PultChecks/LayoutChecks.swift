@@ -8,6 +8,7 @@ func layoutChecks() throws {
     do { table = try LayoutTable() }
     catch { check(false, "Нужны установленные RussianWin и ABC: \(error.localizedDescription)"); return }
     try layoutRunChecks(table: table)
+    try layoutUndoRaceChecks(table: table)
     try layoutQuoteChecks(table: table)
     try layoutTermChecks(table: table)
     try layoutLetterChecks(table: table)

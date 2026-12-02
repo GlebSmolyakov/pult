@@ -195,9 +195,10 @@ public enum LayoutInputAdmission: Equatable {
         guard physical != 0 else { return false }
         return physical & UInt64(code == sides.leftCode ? sides.left : sides.right) == 0
     }
-    public static func action(type: CGEventType, code: UInt16, flags: CGEventFlags = [], busy: Bool, selection: Bool, correction: Bool = false) -> Self {
+    public static func action(type: CGEventType, code: UInt16, flags: CGEventFlags = [], busy: Bool, selection: Bool, correction: Bool = false, applying: Bool = false) -> Self {
+        if busy, applying, !selection, type == .keyDown || type == .keyUp || type == .flagsChanged { return .normal }
         if busy, type == .flagsChanged {
-            if !selection, [54, 55, 59, 62].contains(code) { return .normal }
+            if !selection, [54, 55, 59, 62].contains(code) || isModifierRelease(code: code, flags: flags) { return .normal }
             return isModifierRelease(code: code, flags: flags) ? .passRelease : .cancelOperation
         }
         if busy, !correction, type == .keyUp { return .passRelease }

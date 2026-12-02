@@ -124,6 +124,7 @@ public final class LayoutModule {
     }
     public func stop() {
         lock.lock(); stopped = true; cancelPending()
+        option.reset(clearHeldKeys: true)
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         if let tapLoop { CFRunLoopStop(tapLoop) }
         lock.unlock()
@@ -260,6 +261,7 @@ public final class LayoutModule {
     }
     private func receiveLocked(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            option.reset(clearHeldKeys: true)
             LayoutDiagnostics.emit(type == .tapDisabledByTimeout ? .tapTimeout : .tapUser)
             if pending { cancelPending() }
             invalidate()
@@ -267,11 +269,17 @@ public final class LayoutModule {
             return Unmanaged.passUnretained(event)
         }
         if Self.isOwnEvent(event) { return Unmanaged.passUnretained(event) }
+        if type == .flagsChanged, event.flags.contains(.maskAlternate) {
+            option.reconcileHeldKeys { CGEventSource.keyState(.hidSystemState, key: $0) }
+        }
+        option.observe(type, code: UInt16(event.getIntegerValueField(.keyboardEventKeycode)))
+        let allowOptionTap = !busy && !retainedQueue.isPending
         let mouseReset = LayoutMouseGesture.cancelsPending(type) && hasMouseState
         let before = generation
         defer { if mouseReset, generation != before { LayoutDiagnostics.emit(.click) } }
         updateInactive()
         if IsSecureEventInputEnabled() {
+            option.reset(clearHeldKeys: true)
             retainedQueue.cancel()
             if !state.strokes.isEmpty || busy { LayoutDiagnostics.emit(.secureReset) }
             if pending { cancelPending() }
@@ -284,8 +292,8 @@ public final class LayoutModule {
         guard !stopped else { return Unmanaged.passUnretained(event) }
         let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let admissionGeneration = generation
-        let admission = LayoutInputAdmission.action(type: type, code: code, flags: event.flags, busy: busy, selection: selectionPending, correction: correction != nil)
-        if admission == .passRelease { option.reset(); return Unmanaged.passUnretained(event) }
+        let admission = LayoutInputAdmission.action(type: type, code: code, flags: event.flags, busy: busy, selection: selectionPending, correction: correction != nil, applying: manualApplying || correction?.applying == true)
+        if admission == .passRelease { option.cancel(); return Unmanaged.passUnretained(event) }
         if admission == .cancelOperation {
             if [58, 61].contains(code), type == .flagsChanged { LayoutDiagnostics.emit(.busy) }
             cancelPending()
@@ -311,9 +319,9 @@ public final class LayoutModule {
             }
             if let copy = event.copy(), eventQueue.append(copy) { return nil }
         }
-        return handle(type, event) ? Unmanaged.passUnretained(event) : nil
+        return handle(type, event, allowOptionTap: allowOptionTap) ? Unmanaged.passUnretained(event) : nil
     }
-    private func handle(_ type: CGEventType, _ event: CGEvent, literal: String? = nil) -> Bool {
+    private func handle(_ type: CGEventType, _ event: CGEvent, literal: String? = nil, allowOptionTap: Bool = true) -> Bool {
         guard !recording else { invalidate(); return true }
         guard !IsSecureEventInputEnabled() else { invalidate(); diagnostics.reset(.secure); return true }
         guard let table else { invalidate(); return true }
@@ -350,7 +358,7 @@ public final class LayoutModule {
         if type == .flagsChanged {
             state.modifiersChanged(flags)
             let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-            if option.flags(flags, keyCode: code) {
+            if option.flags(flags, keyCode: code, eligible: allowOptionTap) {
                 LayoutDiagnostics.emit(.optionTap)
                 manual(language: language)
             } else if [58, 61].contains(code), !flags.contains(.maskAlternate) {
@@ -771,6 +779,9 @@ public final class LayoutModule {
                 currentActivationEpoch: { LayoutFrontmost.shared.activation.epoch }) { event, recipient in
                     self.diagnostics.reset(.activationReplay)
                     self.sourceAfterActivationReplay = true
+                    if event.type == .flagsChanged {
+                        _ = self.option.flags(event.flags, keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)), eligible: false)
+                    }
                     if let table = self.table, self.state.replayedEvent(event, table: table, language: self.currentLanguage ?? .english, literal: self.retainedLiteral(event, table: table, ownOnly: false), keepQuotes: self.keepQuotes) {
                         LayoutDiagnostics.emit(.mixedLayout)
                     }
@@ -795,6 +806,7 @@ public final class LayoutModule {
             var replay = LayoutBoundaryReplay()
             for item in closing { _ = replay.rendered(item, table: table, target: language) }
             for event in batch.events where event.type == .keyDown || event.type == .keyUp {
+                guard event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty else { continue }
                 let stroke = LayoutStroke(UInt16(event.getIntegerValueField(.keyboardEventKeycode)), flags: event.flags).preservingQuote(table: table, language: source, enabled: keepQuotes, literal: retainedLiteral(event, table: table))
                 let literal = retainedLiteral(event, table: table) ?? (table.isBoundary(stroke) || stroke.keepsQuote ? table.string([stroke], in: source) : nil)
                 var next = replay
@@ -815,7 +827,7 @@ public final class LayoutModule {
             } else if pending {
                 if !eventQueue.append(event) { diagnostics.reset(.eventQueueCancelled) }
             }
-            else if handle(event.type, event) { post(event, pid: original.pid) }
+            else if handle(event.type, event, allowOptionTap: false) { post(event, pid: original.pid) }
         }
     }
     private func retainedLiteral(_ event: CGEvent, table: LayoutTable, ownOnly: Bool = true) -> String? {
@@ -849,6 +861,7 @@ public final class LayoutModule {
         return true
     }
     @discardableResult private func recoverTap(_ port: CFMachPort) -> Bool {
+        option.reset(clearHeldKeys: true)
         let permitted = lock.unlocked { AXIsProcessTrusted() && CGPreflightListenEventAccess() }
         guard !stopped, tap == port else { return false }
         let recovered = LayoutTapRecovery.recover(permitted: { permitted }, enable: {

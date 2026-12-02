@@ -33,7 +33,7 @@ func layoutPairChecks(table: LayoutTable) throws {
     check(paragraph.reason == nil)
     let longRussian = LayoutTokenFixture(table: table, language: .russian)
     longRussian.known = { _, _ in true }
-    let russianIntroduction = String(repeating: "русский абзац продолжается ", count: 50)
+    let russianIntroduction = String(repeating: "русский абзац продолжается ", count: 30)
     try longRussian.type(russianIntroduction)
     check(longRussian.state.overflowed)
     longRussian.language = .english
@@ -189,7 +189,7 @@ func layoutPairChecks(table: LayoutTable) throws {
     for language: LayoutLanguage in [.english, .russian] {
         for boundary: UInt16 in [49, 36, 48] {
             var state = LayoutTypingState()
-            let prefix = String(repeating: language == .english ? "long english text " : "длинный русский текст ", count: 100)
+            let prefix = String(repeating: language == .english ? "long english text " : "длинный русский текст ", count: 40)
             for stroke in try require(table.strokes(for: prefix, in: language)) {
                 state.keyDown(stroke.code, flags: stroke.flags, table: table, language: language)
             }

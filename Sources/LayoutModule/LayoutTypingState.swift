@@ -24,6 +24,7 @@ public struct LayoutTypingState {
         var stroke: LayoutStroke
         var language: LayoutLanguage?
         var letter: Bool
+        var boundary: Bool
     }
     private struct ContextPrefix {
         var value: LayoutWordContext = .empty
@@ -36,6 +37,7 @@ public struct LayoutTypingState {
             inWord = true
         }
     }
+    private var contextCompacted = false
     private var contextHistory: [ContextStroke] = []
     private var contextPrefix = ContextPrefix()
     private var terminatedContext: LayoutWordContext = .unknown
@@ -87,12 +89,18 @@ public struct LayoutTypingState {
             if !strokes.isEmpty { strokes.removeLast(); literals.removeLast() }
             if !contextHistory.isEmpty { contextHistory.removeLast() }
             else { contextPrefix = ContextPrefix(value: .unknown, inWord: true) }
+            if word.strokes.isEmpty {
+                if contextCompacted || (contextHistory.last.map({ !$0.boundary }) ?? false) { word.blockPrefix() }
+                else if !mixedLayout { word.reset() }
+            }
             return nil
         }
         if [49, 36, 48].contains(stroke.code) || boundary {
-            let candidate = word.blocked || mixedLayout ? [] : word.strokes
             if ![36, 48].contains(stroke.code) {
-                appendContext(stroke, language: language, letter: contextLetter ?? letter)
+                appendContext(stroke, language: language, letter: contextLetter ?? letter, boundary: true)
+            }
+            let candidate = contextCompacted || word.blocked || mixedLayout ? [] : word.strokes
+            if ![36, 48].contains(stroke.code) {
                 append(stroke, literal: literal)
                 word.reset()
             } else { reset() }
@@ -104,15 +112,17 @@ public struct LayoutTypingState {
         }
         appendContext(stroke, language: language, letter: contextLetter ?? letter)
         append(stroke, literal: literal)
-        word.append(stroke, letter: letter, neutral: neutral)
+        if contextCompacted { word.blockPrefix() }
+        else { word.append(stroke, letter: letter, neutral: neutral) }
         return nil
     }
-    private mutating func appendContext(_ stroke: LayoutStroke, language: LayoutLanguage?, letter: Bool) {
+    private mutating func appendContext(_ stroke: LayoutStroke, language: LayoutLanguage?, letter: Bool, boundary: Bool = false) {
         if contextHistory.count == 1024 {
+            contextCompacted = true
             for item in contextHistory.prefix(512) { contextPrefix.append(item) }
             contextHistory.removeFirst(512)
         }
-        contextHistory.append(ContextStroke(stroke: stroke, language: mixedLayout ? nil : language, letter: letter))
+        contextHistory.append(ContextStroke(stroke: stroke, language: mixedLayout ? nil : language, letter: letter, boundary: boundary))
     }
     private mutating func append(_ stroke: LayoutStroke, literal: String?) {
         guard !overflowed else { return }
@@ -129,6 +139,7 @@ public struct LayoutTypingState {
         word.reset()
         strokes.removeAll()
         literals.removeAll()
+        contextCompacted = false
         contextHistory.removeAll()
         contextPrefix = ContextPrefix()
         terminatedContext = .unknown
@@ -191,6 +202,7 @@ public struct LayoutTypingState {
                 let position = contextStart + plan.word.count - plan.wordSuffix.count + offset
                 contextHistory[position].language = language
                 contextHistory[position].letter = (item.text ?? "").unicodeScalars.contains { CharacterSet.letters.contains($0) }
+                contextHistory[position].boundary = !item.stroke.keepsQuote && !(item.text ?? "").isEmpty && (item.text ?? "").unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0) }
             }
             for (offset, item) in plan.tail.enumerated() where item.text == nil {
                 let position = contextStart + plan.word.count + 1 + offset
@@ -227,7 +239,10 @@ public struct LayoutTypingState {
             let rendered = replay.rendered(item, table: table, target: target)
             if replay.adjacent, !item.stroke.keepsQuote, !skippingFirst || offset > 0 {
                 if matches { literals[start + offset] = rendered.text }
-                if contextMatches { contextHistory[contextStart + offset].letter = false }
+                if contextMatches {
+                    contextHistory[contextStart + offset].letter = false
+                    contextHistory[contextStart + offset].boundary = true
+                }
             }
         }
     }
@@ -237,6 +252,7 @@ public struct LayoutTypingState {
         for (offset, stroke) in converted.enumerated() {
             if contextHistory[start + offset].language != nil { contextHistory[start + offset].language = target }
             contextHistory[start + offset].letter = table.string([stroke], in: target).unicodeScalars.contains { CharacterSet.letters.contains($0) }
+            contextHistory[start + offset].boundary = stroke.code == 49 || table.isBoundary(stroke)
         }
         return true
     }
