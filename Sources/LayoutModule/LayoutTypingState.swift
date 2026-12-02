@@ -38,16 +38,40 @@ public struct LayoutTypingState {
         }
     }
     private var contextCompacted = false
+    private var contextLimitReported = false
     private var contextHistory: [ContextStroke] = []
     private var contextPrefix = ContextPrefix()
     private var terminatedContext: LayoutWordContext = .unknown
     private var lastKeyDown: LayoutStroke?
-    public init() {}
+    public private(set) var wordDiagnosticReported = false
+    private let report: (LayoutEmptyWordReason) -> Void
+    public init(report: @escaping (LayoutEmptyWordReason) -> Void = LayoutDiagnostics.emitReset) { self.report = report }
+    private mutating func changed(_ reason: LayoutEmptyWordReason) {
+        guard !wordDiagnosticReported else { return }
+        wordDiagnosticReported = true
+        report(reason)
+    }
     public mutating func modifiersChanged(_ flags: CGEventFlags) {
-        if flags.contains(.maskSecondaryFn) { reset() }
+        if flags.contains(.maskSecondaryFn) { reset(reason: .function) }
+    }
+    private mutating func reportContextLimit() {
+        guard !contextLimitReported else { return }
+        contextLimitReported = true
+        changed(.contextLimit)
+    }
+    private static func modifierReason(_ flags: CGEventFlags) -> LayoutEmptyWordReason {
+        if flags.contains(.maskCommand) { return .command }
+        if flags.contains(.maskControl) { return .control }
+        return flags.contains(.maskAlternate) ? .option : .function
+    }
+    private static func keyReason(_ code: UInt16) -> LayoutEmptyWordReason {
+        if code == 36 { return .enter }
+        if code == 48 { return .tab }
+        if code == 53 { return .escape }
+        return [123, 124, 125, 126, 115, 119, 116, 121, 117].contains(code) ? .arrow : .unsupported
     }
     @discardableResult public mutating func keyDown(_ code: UInt16, flags: CGEventFlags, table: LayoutTable, language: LayoutLanguage, literal: String? = nil, keepQuotes: Bool = true) -> [LayoutStroke]? {
-        guard flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty else { reset(); return nil }
+        guard flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty else { reset(reason: Self.modifierReason(flags)); return nil }
         let stroke = LayoutStroke(code, flags: flags).preservingQuote(table: table, language: language, enabled: keepQuotes, literal: literal)
         let retainedBoundary = literal.map { text in
             !text.isEmpty && text != table.string([stroke], in: language) && text.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0) }
@@ -83,14 +107,16 @@ public struct LayoutTypingState {
     public func maySubstitute(_ next: LayoutStroke) -> Bool { Self.maySubstitute(strokes.last, next) }
     @discardableResult public mutating func keyDown(_ stroke: LayoutStroke, letter: Bool, neutral: Bool = false, text: Bool = true, boundary: Bool = false, literal: String? = nil, language: LayoutLanguage? = nil, contextLetter: Bool? = nil) -> [LayoutStroke]? {
         lastKeyDown = stroke
-        if maySubstitute(stroke) { reset(); return nil }
+        if maySubstitute(stroke) { reset(reason: .substitution); return nil }
         if stroke.code == 51 {
+            let hadWord = !word.strokes.isEmpty
             word.backspace()
             if !strokes.isEmpty { strokes.removeLast(); literals.removeLast() }
             if !contextHistory.isEmpty { contextHistory.removeLast() }
             else { contextPrefix = ContextPrefix(value: .unknown, inWord: true) }
             if word.strokes.isEmpty {
-                if contextCompacted || (contextHistory.last.map({ !$0.boundary }) ?? false) { word.blockPrefix() }
+                if hadWord { changed(.backspace) }
+                if contextCompacted || (contextHistory.last.map({ !$0.boundary }) ?? false) { reportContextLimit(); word.blockPrefix() }
                 else if !mixedLayout { word.reset() }
             }
             return nil
@@ -103,21 +129,26 @@ public struct LayoutTypingState {
             if ![36, 48].contains(stroke.code) {
                 append(stroke, literal: literal)
                 word.reset()
-            } else { reset() }
+                wordDiagnosticReported = false
+            } else { reset(reason: Self.keyReason(stroke.code)) }
             return candidate
         }
         if [53, 123, 124, 125, 126, 115, 119, 116, 121, 117].contains(stroke.code) || !text {
-            reset()
+            reset(reason: Self.keyReason(stroke.code))
             return nil
         }
         appendContext(stroke, language: language, letter: contextLetter ?? letter)
         append(stroke, literal: literal)
-        if contextCompacted { word.blockPrefix() }
-        else { word.append(stroke, letter: letter, neutral: neutral) }
+        if contextCompacted { reportContextLimit(); word.blockPrefix() }
+        else {
+            if !word.blocked, !(letter || neutral) || word.strokes.count == 64 { changed(word.strokes.count == 64 ? .overflow : .nonLetter) }
+            word.append(stroke, letter: letter, neutral: neutral)
+        }
         return nil
     }
     private mutating func appendContext(_ stroke: LayoutStroke, language: LayoutLanguage?, letter: Bool, boundary: Bool = false) {
         if contextHistory.count == 1024 {
+            reportContextLimit()
             contextCompacted = true
             for item in contextHistory.prefix(512) { contextPrefix.append(item) }
             contextHistory.removeFirst(512)
@@ -127,6 +158,7 @@ public struct LayoutTypingState {
     private mutating func append(_ stroke: LayoutStroke, literal: String?) {
         guard !overflowed else { return }
         guard strokes.count < 512 else {
+            changed(.overflow)
             strokes.removeAll()
             literals.removeAll()
             overflowed = true
@@ -135,11 +167,14 @@ public struct LayoutTypingState {
         strokes.append(stroke)
         literals.append(literal)
     }
-    public mutating func reset() {
+    public mutating func reset(reason: LayoutEmptyWordReason = .invalidated) {
+        if !strokes.isEmpty || !contextHistory.isEmpty || word.blocked || mixedLayout { changed(reason) }
+        wordDiagnosticReported = false
         word.reset()
         strokes.removeAll()
         literals.removeAll()
         contextCompacted = false
+        contextLimitReported = false
         contextHistory.removeAll()
         contextPrefix = ContextPrefix()
         terminatedContext = .unknown
@@ -148,22 +183,22 @@ public struct LayoutTypingState {
     }
     @discardableResult public mutating func resetForLayoutSwitch(via origin: LayoutSourceOrigin, sourceAvailable: Bool = true) -> LayoutSourceChangeDiagnostic {
         let midWord = mixedLayout || !word.strokes.isEmpty
-        reset()
+        reset(reason: .layoutSwitch)
         if sourceAvailable && midWord { word.markMixed() }
         return LayoutSourceChangeDiagnostic(origin: origin, midWord: midWord)
     }
     public mutating func untrackedKeyDown(_ code: UInt16, flags: CGEventFlags, boundary: Bool = false, text: Bool = true) -> Bool {
         if !flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty || [53, 123, 124, 125, 126, 115, 119, 116, 121, 117].contains(code) {
-            reset()
+            reset(reason: !flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty ? Self.modifierReason(flags) : Self.keyReason(code))
             return false
         }
         if code == 51 { return false }
         if boundary || [49, 36, 48].contains(code) {
             let skipped = mixedLayout
-            reset()
+            reset(reason: .replayBoundary)
             return skipped
         }
-        if !text { reset() }
+        if !text { reset(reason: .replayUnsupported) }
         return false
     }
     public mutating func replayedKeyDown(_ code: UInt16, flags: CGEventFlags, table: LayoutTable, language: LayoutLanguage, literal: String?, keepQuotes: Bool = true) -> Bool {
@@ -179,7 +214,7 @@ public struct LayoutTypingState {
         case .keyUp:
             break
         default:
-            reset()
+            reset(reason: .replayOther)
         }
         return false
     }
@@ -216,7 +251,7 @@ public struct LayoutTypingState {
             else { word.corrected(plan.word, from: language, space: plan.boundary.stroke.code == 49) }
         } else {
             var replay = LayoutBoundaryReplay()
-            var active = LayoutTypingState()
+            var active = LayoutTypingState(report: { _ in })
             for item in [plan.boundary] + plan.tail {
                 let rendered = replay.rendered(item, table: table, target: language.other)
                 active.keyDown(item.stroke.code, flags: item.stroke.flags, table: table, language: language.other, literal: rendered.text, keepQuotes: item.stroke.keepsQuote)
@@ -226,7 +261,7 @@ public struct LayoutTypingState {
     }
     private mutating func updateLiterals(_ converted: [LayoutStroke], start: Int, target: LayoutLanguage, table: LayoutTable) {
         guard start >= 0, start + converted.count <= strokes.count,
-              Array(strokes[start..<(start + converted.count)]) == converted else { return }
+              Array(strokes[start..<(start + converted.count)]) == converted else { changed(.historyMismatch); return }
         for (offset, stroke) in converted.enumerated() {
             literals[start + offset] = table.isLetter(stroke) ? nil : table.string([stroke], in: target)
         }
@@ -248,7 +283,7 @@ public struct LayoutTypingState {
     }
     @discardableResult private mutating func updateContext(_ converted: [LayoutStroke], start: Int, target: LayoutLanguage, table: LayoutTable) -> Bool {
         guard start >= 0, start + converted.count <= contextHistory.count,
-              contextHistory[start..<(start + converted.count)].map(\.stroke) == converted else { return false }
+              contextHistory[start..<(start + converted.count)].map(\.stroke) == converted else { changed(.contextMismatch); return false }
         for (offset, stroke) in converted.enumerated() {
             if contextHistory[start + offset].language != nil { contextHistory[start + offset].language = target }
             contextHistory[start + offset].letter = table.string([stroke], in: target).unicodeScalars.contains { CharacterSet.letters.contains($0) }
@@ -256,7 +291,12 @@ public struct LayoutTypingState {
         }
         return true
     }
+    public func correction(word: [LayoutStroke], boundary: LayoutReplayStroke, now: TimeInterval) -> LayoutCorrection {
+        let context = previousWordContext(before: LayoutCorrection(word: word, boundary: boundary, now: now))
+        return LayoutCorrection(word: word, boundary: boundary, now: now, previousContext: context)
+    }
     public func previousWordContext(before plan: LayoutCorrection) -> LayoutWordContext {
+        if let context = plan.previousContext { return context }
         if [36, 48].contains(plan.boundary.stroke.code) { return terminatedContext }
         let start = contextHistory.count - plan.word.count - 1 - plan.tail.count
         guard start >= 0, start + plan.word.count < contextHistory.count,

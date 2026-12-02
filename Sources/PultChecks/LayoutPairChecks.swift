@@ -3,6 +3,7 @@ import LayoutModule
 import PultCore
 
 func layoutPairChecks(table: LayoutTable) throws {
+    try layoutPairContextChecks(table: table)
     func known(_ text: String, _ language: LayoutLanguage) -> Bool {
         (language == .english ? ["vs", "python", "here", "hello"] : ["мы", "а", "руку", "привет"]).contains(text.lowercased())
     }
@@ -230,4 +231,142 @@ func layoutPairChecks(table: LayoutTable) throws {
     try learnedKeep.type("vs ")
     expectEqual(learnedKeep.text, "vs ")
     expectEqual(LayoutLogEvent.convertByPairList.rawValue, "convert by pair list")
+}
+
+private func layoutPairContextChecks(table: LayoutTable) throws {
+    func known(_ text: String, _ language: LayoutLanguage) -> Bool {
+        (language == .english ? ["tot", "vs", "python"] : ["еще", "мы", "привет"]).contains(text.lowercased())
+    }
+    let paused = LayoutTokenFixture(table: table, language: .english)
+    paused.known = known
+    try paused.type("ghbdtn ")
+    expectEqual(paused.text, "привет ")
+    paused.language = .english
+    try paused.type("tot ")
+    expectEqual(paused.text, "привет еще ")
+    check(paused.reason == .pairList)
+
+    for separated in [false, true] {
+        let manual = LayoutTokenFixture(table: table, language: .english)
+        manual.known = { _, _ in true }
+        try manual.type("ghbdtn" + (separated ? " " : ""))
+        try manual.option()
+        if !separated { try manual.type(" ") }
+        manual.known = known
+        manual.language = .english
+        try manual.type("tot ")
+        expectEqual(manual.text, "привет еще ")
+        check(manual.reason == .pairList)
+    }
+    let russian = LayoutTokenFixture(table: table, language: .russian)
+    russian.known = known
+    try russian.type("привет ")
+    russian.language = .english
+    try russian.type("tot ")
+    expectEqual(russian.text, "привет еще ")
+    check(russian.reason == .pairList)
+
+    for reset in [LayoutLogEvent.appSwitch, .click, .enter] {
+        let fresh = LayoutTokenFixture(table: table, language: .english)
+        fresh.known = known
+        try fresh.type("Python ")
+        if reset == .enter { fresh.type(LayoutStroke(36)) }
+        else { fresh.state.reset(); fresh.text = "" }
+        let before = fresh.text
+        try fresh.type("tot ")
+        expectEqual(fresh.text, before + "еще ")
+        check(fresh.reason == .pairList)
+    }
+
+    for late in [false, true] {
+        var state = LayoutTypingState()
+        let first = try require(table.strokes(for: "ghbdtn", in: .english))
+        let boundary = LayoutReplayStroke(LayoutStroke(49), text: " ")
+        for stroke in first + [boundary.stroke] {
+            state.keyDown(stroke.code, flags: stroke.flags, table: table, language: .english)
+        }
+        var plan = state.correction(word: first, boundary: boundary, now: 0)
+        let queued = try require(table.strokes(for: "tot", in: .english))
+        if late {
+            check(plan.release(now: 0.04))
+            for stroke in queued {
+                state.keyDown(stroke.code, flags: stroke.flags, table: table, language: .english)
+                plan.append(LayoutReplayStroke(stroke))
+            }
+        }
+        var visible = late ? "ghbdtn tot" : "ghbdtn"
+        check(plan.perform(table: table, target: .russian, select: { true }, send: { item in
+            if item.stroke.code == 51 { visible.removeLast() }
+            else { visible += item.text ?? table.string([item.stroke], in: .russian) }
+            return true
+        }))
+        state.correctionCompleted(plan, from: .english, table: table)
+        if !late {
+            var replay = LayoutBoundaryReplay()
+            for item in [boundary] + queued.map({ LayoutReplayStroke($0) }) {
+                let rendered = replay.rendered(item, table: table, target: .russian)
+                visible += rendered.text ?? table.string([item.stroke], in: .russian)
+                if item != boundary {
+                    state.keyDown(item.stroke.code, flags: item.stroke.flags, table: table, language: .russian, literal: rendered.text)
+                }
+            }
+        }
+        let completed = try require(state.keyDown(49, flags: [], table: table, language: .russian))
+        let next = state.correction(word: completed, boundary: boundary, now: 1)
+        expectEqual(state.previousWordContext(before: next), .language(.russian))
+        expectEqual(visible + " ", "привет еще ")
+    }
+
+    for context in [LayoutWordContext.empty, .language(.russian), .language(.english), .unknown] {
+        for ending: UInt16 in [36, 48] {
+            var state = LayoutTypingState()
+            let prefix = context == .empty ? "" : (context == .language(.russian) ? "привет " : "Python ")
+            for stroke in try require(table.strokes(for: prefix, in: context == .language(.russian) ? .russian : .english)) {
+                if context == .unknown { state.keyDown(stroke, letter: table.isLetter(stroke)) }
+                else { state.keyDown(stroke.code, flags: stroke.flags, table: table, language: context == .language(.russian) ? .russian : .english) }
+            }
+            var word: [LayoutStroke]?
+            for stroke in try require(table.strokes(for: "tot ", in: .english)) {
+                word = state.keyDown(stroke.code, flags: stroke.flags, table: table, language: .english)
+            }
+            let plan = state.correction(word: try require(word), boundary: LayoutReplayStroke(LayoutStroke(49)), now: 0)
+            expectEqual(state.previousWordContext(before: plan), context)
+            state.keyDown(ending, flags: [], table: table, language: .english)
+            expectEqual(state.previousWordContext(before: plan), context)
+            let decision = LayoutDecision.conversion(plan.word, current: .english, table: table, previousContext: state.previousWordContext(before: plan), known: known)
+            if context == .empty || context == .language(.russian) {
+                check(decision.reason == .pairList)
+                check(decision.rejection == nil)
+            } else {
+                check(decision.reason == nil)
+                expectEqual(decision.rejection, context == .language(.english) ? .pairListPreviousEnglish : .pairListUnknownContext)
+            }
+            let fresh = LayoutTokenFixture(table: table, language: .english)
+            fresh.state = state
+            fresh.known = known
+            try fresh.type("tot ")
+            expectEqual(fresh.text, "еще ")
+        }
+    }
+    let tot = try require(table.strokes(for: "tot", in: .english))
+    for context in [LayoutWordContext.language(.english), .unknown] {
+        for suffix in ["", ",", "."] {
+            let strokes = try require(table.strokes(for: "tot" + suffix, in: .english))
+            let decision = LayoutDecision.conversion(strokes, current: .english, table: table, previousContext: context, known: known)
+            check(decision.reason == (suffix == "," ? .letters : nil), "pair decision suffix \(suffix.debugDescription)")
+            expectEqual(decision.rejection, suffix == "," ? nil : (context == .language(.english) ? .pairListPreviousEnglish : .pairListUnknownContext))
+        }
+        let vocabulary = LayoutVocabulary(defaults: LayoutTokenDefaults())
+        for action in [LayoutRuleAction.keep, .convert] {
+            vocabulary.add("tot", action: action)
+            let decision = LayoutDecision.conversion(tot, current: .english, table: table, vocabulary: vocabulary, previousContext: context, known: { _, _ in check(false); return true })
+            check(decision.reason == (action == .convert ? .knownWord : nil))
+            check(decision.rejection == nil)
+        }
+        let unknownAlternate = LayoutDecision.conversion(tot, current: .english, table: table, previousContext: context, known: { _, language in language == .english })
+        check(unknownAlternate.reason == nil)
+        check(unknownAlternate.rejection == nil)
+    }
+    expectEqual(LayoutLogEvent.pairListPreviousEnglish.rawValue, "skip pair list: previous english")
+    expectEqual(LayoutLogEvent.pairListUnknownContext.rawValue, "skip pair list: unknown context")
 }

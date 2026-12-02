@@ -4,6 +4,14 @@ import PultCore
 
 public struct LayoutCandidate {
     public enum ConversionReason { case knownWord, letters, pairList }
+    public struct Conversion {
+        public let reason: ConversionReason?
+        public let rejection: LayoutLogEvent?
+        init(_ reason: ConversionReason? = nil, rejection: LayoutLogEvent? = nil) {
+            self.reason = reason
+            self.rejection = rejection
+        }
+    }
     public let original: String
     public let alternate: String
     public let language: LayoutLanguage
@@ -12,7 +20,10 @@ public struct LayoutCandidate {
         conversionReason(rule: rule, vocabulary: vocabulary, previousContext: previousContext, known: known) != nil
     }
     public func conversionReason(rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, previousContext: LayoutWordContext = .empty, known: (String, LayoutLanguage) -> Bool) -> ConversionReason? {
-        if let rule = rule ?? vocabulary?.action(for: original) { return rule == .convert ? .knownWord : nil }
+        conversion(rule: rule, vocabulary: vocabulary, previousContext: previousContext, known: known).reason
+    }
+    public func conversion(rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, previousContext: LayoutWordContext = .empty, known: (String, LayoutLanguage) -> Bool) -> Conversion {
+        if let rule = rule ?? vocabulary?.action(for: original) { return Conversion(rule == .convert ? .knownWord : nil) }
         let digits = (original + alternate).utf8.contains { (48...57).contains($0) }
         func isKnown(_ text: String, _ language: LayoutLanguage) -> Bool {
             if vocabulary?.action(for: text) == .keep || LayoutTerms.contains(text, language: language) { return true }
@@ -24,15 +35,18 @@ public struct LayoutCandidate {
         }
         let originalKnown = original.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) && isKnown(original, language)
         if originalKnown {
-            guard language == .english, previousContext.permitsPairConversion,
+            guard language == .english,
                   !digits, vocabulary?.action(for: alternate) == nil,
                   LayoutTerms.englishToRussianPairs[original.lowercased()] == alternate.lowercased(),
-                  isKnown(alternate, language.other) else { return nil }
-            return .pairList
+                  isKnown(alternate, language.other) else { return Conversion() }
+            guard previousContext.permitsPairConversion else {
+                return Conversion(rejection: previousContext == .language(.english) ? .pairListPreviousEnglish : .pairListUnknownContext)
+            }
+            return Conversion(.pairList)
         }
-        if isKnown(alternate, language.other) { return .knownWord }
-        guard !digits, vocabulary?.action(for: alternate) == nil else { return nil }
-        return LayoutLetters.shouldConvert(original: original, alternate: alternate, language: language) ? .letters : nil
+        if isKnown(alternate, language.other) { return Conversion(.knownWord) }
+        guard !digits, vocabulary?.action(for: alternate) == nil else { return Conversion() }
+        return Conversion(LayoutLetters.shouldConvert(original: original, alternate: alternate, language: language) ? .letters : nil)
     }
 }
 
@@ -95,13 +109,15 @@ public struct LayoutBoundaryReplay {
 public struct LayoutCorrection {
     public let word: [LayoutStroke]
     public let boundary: LayoutReplayStroke
+    public let previousContext: LayoutWordContext?
     public private(set) var wordSuffix: [LayoutReplayStroke] = []
     public private(set) var tail: [LayoutReplayStroke] = []
     public private(set) var released = false
     public private(set) var cancelled = false
     public let deadline: TimeInterval
-    public init(word: [LayoutStroke], boundary: LayoutReplayStroke, now: TimeInterval) {
+    public init(word: [LayoutStroke], boundary: LayoutReplayStroke, now: TimeInterval, previousContext: LayoutWordContext? = nil) {
         self.word = word; self.boundary = boundary; self.deadline = now + 0.04
+        self.previousContext = previousContext
     }
     public mutating func preserveWordSuffix(_ suffix: [LayoutReplayStroke]) {
         guard suffix.count < word.count, Array(word.suffix(suffix.count)) == suffix.map(\.stroke) else { return }

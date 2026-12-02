@@ -45,6 +45,8 @@ public enum LayoutLogEvent: String, CaseIterable {
     case convertByLetters = "convert by letters"
     case convertByPairList = "convert by pair list"
     case correctionMainBusy = "correction: released main busy"
+    case pairListPreviousEnglish = "skip pair list: previous english"
+    case pairListUnknownContext = "skip pair list: unknown context"
     case released = "correction: released late"
     case applied = "correction: applied"
     case correctionApp = "correction: cancelled app changed"
@@ -102,6 +104,20 @@ public enum LayoutEmptyWordReason: String, CaseIterable {
     case activationReplay = "activation replay"
     case eventQueueCancelled = "event queue cancelled"
     case invalidated, substitution, selection, correction, unsupported
+    case nonLetter = "nonletter input"
+    case contextLimit = "context limit"
+    case replayBoundary = "replay boundary"
+    case replayUnsupported = "replay unsupported"
+    case replayOther = "replay other event"
+    case retainedCopy = "retained copy failed"
+    case refresh, recording, stopped
+    case mainBusy = "main busy"
+    case caseHotkey = "case hotkey"
+    case noTable = "no table"
+    case otherEvent = "other event"
+    case replayRejected = "replay rejected"
+    case historyMismatch = "history mismatch"
+    case contextMismatch = "context mismatch"
     public static func reset(_ event: LayoutLogEvent?) -> Self {
         switch event {
         case .appSwitch, .correctionApp: return .appSwitch
@@ -162,11 +178,11 @@ public struct LayoutDiagnostics {
     }
     public mutating func reset(_ reason: LayoutEmptyWordReason) { emptyReason = reason }
     public mutating func droppedUnknownLanguage(keyDown: Bool) {
-        emptyReason = .unknownLanguage
+        reset(.unknownLanguage)
         if keyDown { unknownLanguageDrops = min(5, unknownLanguageDrops + 1) }
     }
     public mutating func cancelledQueue(hadEvents: Bool, fallback: LayoutEmptyWordReason) {
-        emptyReason = hadEvents ? .eventQueueCancelled : fallback
+        reset(hadEvents ? .eventQueueCancelled : fallback)
     }
     public mutating func keyDown(_ code: UInt16, flags: CGEventFlags, boundary: Bool, previousCount: Int, previouslyBlocked: Bool, word: LayoutWordState, overflowed: Bool) {
         if !word.strokes.isEmpty { unknownLanguageDrops = 0 }
@@ -195,6 +211,11 @@ public struct LayoutDiagnostics {
     }
     public static func emit(_ event: LayoutLogEvent) {
         queue.async { logger.notice("\(event.rawValue, privacy: .public)") }
+    }
+    public static func resetMessage(_ reason: LayoutEmptyWordReason) -> String { "run reset: \(reason.rawValue)" }
+    public static func emitReset(_ reason: LayoutEmptyWordReason) { emitMessage(resetMessage(reason)) }
+    public static func emitMessage(_ message: String) {
+        queue.async { logger.notice("\(message, privacy: .public)") }
     }
     public static func emitOutcome(_ event: LayoutLogEvent, counts: LayoutReplayCounts, bundleID: String?) {
         queue.async { logger.notice("\(event.rawValue, privacy: .public) deletions=\(counts.deletions, privacy: .public) characters=\(counts.characters, privacy: .public) bundle=\(bundleID ?? "unknown", privacy: .public)") }

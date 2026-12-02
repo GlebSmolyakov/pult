@@ -20,6 +20,7 @@ func layoutChecks() throws {
     try layoutSourceChecks(table: table)
     try layoutUnicodeChecks(table: table)
     layoutDiagnosticsChecks()
+    try layoutResetChecks(table: table)
     layoutTapLatencyChecks()
     try layoutSafetyChecks(table: table)
     let russianWords: Set<String> = ["привет", "как", "будет", "люблю"]

@@ -121,7 +121,8 @@ public struct LayoutRetainedQueue<Event> {
     public private(set) var isPending = false
     private var recipient: LayoutActivation?
     private var events: [Event] = []
-    public init() {}
+    private let report: (LayoutEmptyWordReason) -> Void
+    public init(report: @escaping (LayoutEmptyWordReason) -> Void = LayoutDiagnostics.emitReset) { self.report = report }
     public mutating func begin(_ events: [Event], recipient: LayoutActivation) -> Int? {
         guard !isPending, !events.isEmpty, recipient.pid != nil else { return nil }
         operation += 1
@@ -132,14 +133,14 @@ public struct LayoutRetainedQueue<Event> {
     }
     public mutating func append(_ event: Event, recipient: LayoutActivation, state: inout LayoutTypingState) -> Bool {
         guard isPending else { return false }
-        state.reset()
+        state.reset(reason: .activationRetained)
         guard validate(recipient: recipient) else { return false }
         events.append(event)
         return true
     }
     @discardableResult public mutating func validate(recipient: LayoutActivation) -> Bool {
         guard isPending else { return false }
-        guard self.recipient == recipient else { cancel(); return false }
+        guard self.recipient == recipient else { cancel(reason: .replayRejected); return false }
         return true
     }
     public mutating func finish(operation: Int, recipient: LayoutActivation) -> (recipient: LayoutActivation, events: [Event])? {
@@ -155,7 +156,8 @@ public struct LayoutRetainedQueue<Event> {
         guard isPending, let recipient else { return nil }
         return (recipient, events)
     }
-    public mutating func cancel() {
+    public mutating func cancel(reason: LayoutEmptyWordReason = .eventQueueCancelled) {
+        if !events.isEmpty { report(reason) }
         operation += 1
         recipient = nil
         events.removeAll()

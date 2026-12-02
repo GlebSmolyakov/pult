@@ -106,7 +106,7 @@ public final class LayoutModule {
             guard let self else { return }
             self.lock.lock()
             self.recording = notification.userInfo?["recording"] as? Bool ?? false
-            self.invalidate()
+            self.invalidate(resetReason: .recording)
             self.updateInactive()
             self.lock.unlock()
             if self.recording { self.hotkeys.unregister(id: "layout.case") } else { self.refreshHotkey() }
@@ -151,7 +151,7 @@ public final class LayoutModule {
         keepQuotes = settings.layoutKeepQuotes
         excludedIDs = Set(settings.layoutExcludedBundleIDs)
         retainedQueue.validate(recipient: LayoutFrontmost.shared.activation)
-        invalidate(reason: currentPID != LayoutFrontmost.shared.pid ? .appSwitch : nil)
+        invalidate(reason: currentPID != LayoutFrontmost.shared.pid ? .appSwitch : nil, resetReason: currentPID != LayoutFrontmost.shared.pid ? .appSwitch : .refresh)
         currentPID = LayoutFrontmost.shared.pid
         updateInactive()
     }
@@ -173,7 +173,7 @@ public final class LayoutModule {
             guard let self else { return }
             self.lock.lock(); defer { self.lock.unlock() }
             guard !self.busy, !self.recording, !IsSecureEventInputEnabled(), LayoutCurrentSource.shared.value != nil else { return }
-            self.invalidate()
+            self.invalidate(resetReason: .caseHotkey)
             self.beginSelection(changeCase: true)
         }
         onStatusChange?()
@@ -188,9 +188,9 @@ public final class LayoutModule {
         else { reason = nil }
         diagnostics.updateInactive(reason)
     }
-    private func invalidate(reason: LayoutLogEvent? = nil, sourceOrigin: LayoutSourceOrigin? = nil) {
+    private func invalidate(reason: LayoutLogEvent? = nil, sourceOrigin: LayoutSourceOrigin? = nil, resetReason: LayoutEmptyWordReason? = nil) {
         if let reason, reason != .layoutSwitch { LayoutDiagnostics.emit(reason) }
-        cancelPending(reason: reason == .appSwitch ? .correctionApp : reason == .layoutSwitch ? .correctionLayout : nil, resetReason: .reset(reason), sourceOrigin: sourceOrigin)
+        cancelPending(reason: reason == .appSwitch ? .correctionApp : reason == .layoutSwitch ? .correctionLayout : nil, resetReason: resetReason ?? .reset(reason), sourceOrigin: sourceOrigin)
     }
     private func armWatchdog() {
         let previous = watchdog.id
@@ -288,7 +288,9 @@ public final class LayoutModule {
         selection = nil
         selectionGate.finish()
         manualApplying = false
-        state.reset()
+        let resetReason: LayoutEmptyWordReason = tapShutdown.isRequested ? .stopped : .mainBusy
+        state.reset(reason: resetReason)
+        diagnostics.reset(resetReason)
         option.reset(clearHeldKeys: true)
         inputContext = false
         LayoutEmergencyRelease.drain(queue: &eventQueue, retained: &retainedQueue, secure: { IsSecureEventInputEnabled() }) { event, pid in
@@ -304,7 +306,7 @@ public final class LayoutModule {
             option.reset(clearHeldKeys: true)
             LayoutDiagnostics.emit(type == .tapDisabledByTimeout ? .tapTimeout : .tapUser)
             if pending { cancelPending() }
-            invalidate()
+            invalidate(resetReason: .unsupported)
             if let tap, !stopped { recoverTap(tap) }
             return Unmanaged.passUnretained(event)
         }
@@ -323,7 +325,7 @@ public final class LayoutModule {
             retainedQueue.cancel()
             if !state.strokes.isEmpty || busy { LayoutDiagnostics.emit(.secureReset) }
             if pending { cancelPending() }
-            invalidate()
+            invalidate(resetReason: .secure)
             diagnostics.reset(.secure)
             return Unmanaged.passUnretained(event)
         }
@@ -341,7 +343,7 @@ public final class LayoutModule {
         if admission == .cancelSelection, selectionGate.cancel(generation: generation) {
             LayoutDiagnostics.emit(.selectionContext)
             generation += 1
-            state.reset()
+            state.reset(reason: .selection)
             diagnostics.reset(.selection)
             option.reset()
         }
@@ -358,14 +360,15 @@ public final class LayoutModule {
                 return retainForReplay(event) ? nil : Unmanaged.passUnretained(event)
             }
             if let copy = event.copy(), eventQueue.append(copy) { return nil }
+            diagnostics.reset(.eventQueueCancelled)
         }
         return handle(type, event, allowOptionTap: allowOptionTap) ? Unmanaged.passUnretained(event) : nil
     }
     private func handle(_ type: CGEventType, _ event: CGEvent, literal: String? = nil, allowOptionTap: Bool = true) -> Bool {
-        guard !recording else { invalidate(); return true }
-        guard !IsSecureEventInputEnabled() else { invalidate(); diagnostics.reset(.secure); return true }
-        guard let table else { invalidate(); return true }
-        guard type == .keyDown || type == .keyUp || type == .flagsChanged else { invalidate(); return true }
+        guard !recording else { invalidate(resetReason: .recording); return true }
+        guard !IsSecureEventInputEnabled() else { invalidate(resetReason: .secure); diagnostics.reset(.secure); return true }
+        guard let table else { invalidate(resetReason: .noTable); return true }
+        guard type == .keyDown || type == .keyUp || type == .flagsChanged else { invalidate(resetReason: LayoutMouseGesture.cancelsPending(type) ? .click : .otherEvent); return true }
         if type == .flagsChanged, event.flags.contains(.maskSecondaryFn) {
             state.modifiersChanged(event.flags)
             diagnostics.reset(.function)
@@ -396,7 +399,6 @@ public final class LayoutModule {
         let flags = event.flags
         if type == .keyDown || type == .flagsChanged { inputContext = true }
         if type == .flagsChanged {
-            state.modifiersChanged(flags)
             let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
             if option.flags(flags, keyCode: code, eligible: allowOptionTap) {
                 LayoutDiagnostics.emit(.optionTap)
@@ -415,7 +417,7 @@ public final class LayoutModule {
             learning.cancel()
             LayoutDiagnostics.emit(.substitution)
             if correction != nil { LayoutDiagnostics.emit(.correctionSubstitution); LayoutDiagnostics.emit(.correctionFailedStale); correction = nil }
-            state.reset()
+            state.reset(reason: .substitution)
             diagnostics.reset(.substitution)
             return true
         }
@@ -440,32 +442,33 @@ public final class LayoutModule {
         let learningInput = state.learningInput(current: language, table: table)
         let command = state.commandPrefix(code, flags: flags, table: table, language: language, auto: auto, excluded: excludedIDs.contains(LayoutFrontmost.shared.bundleID ?? ""), secure: false)
         let ineligible = diagnostics.boundary(state.word, mixed: state.mixedLayout)
+        let wordDiagnosticReported = state.wordDiagnosticReported
         let previousCount = state.word.strokes.count
         let previouslyBlocked = state.word.blocked
         let word = state.keyDown(code, flags: flags, table: table, language: language, literal: literal, keepQuotes: keepQuotes)
         diagnostics.keyDown(code, flags: flags, boundary: table.isBoundary(stroke), previousCount: previousCount, previouslyBlocked: previouslyBlocked, word: state.word, overflowed: !overflowed && state.overflowed)
-        if !overflowed && state.overflowed { LayoutDiagnostics.emit(.limit) }
         if let word = command ?? word, correction == nil {
+            if word.isEmpty, wordDiagnosticReported { learning.cancel(); return true }
             if ineligible.event == .mixedLayout {
                 learning.cancel()
-                LayoutDiagnostics.emitBoundary(ineligible)
+                boundarySkipped(ineligible)
                 return true
             }
             let completedInput = learningInput?.ending(with: stroke, language: language, table: table)
             if !settledWord, command == nil, !excludedIDs.contains(LayoutFrontmost.shared.bundleID ?? ""), let learningInput = completedInput {
                 learning.typed(learningInput.word, language: language, tokenLength: learningInput.tokenLength, separated: learningInput.separated)
             }
-            guard auto else { LayoutDiagnostics.emit(.autoOff); return true }
-            guard !excludedIDs.contains(LayoutFrontmost.shared.bundleID ?? "") else { LayoutDiagnostics.emit(.excluded); return true }
+            guard auto else { boundarySkipped(.autoOff); return true }
+            guard !excludedIDs.contains(LayoutFrontmost.shared.bundleID ?? "") else { boundarySkipped(.excluded); return true }
             let commandCandidate = command.map { _ in LayoutCandidate(original: table.string([stroke], in: language), alternate: table.string([stroke], in: language.other), language: language) }
             let typedWord = table.string(LayoutDecision.wordStrokes(word, table: table), in: language)
             let rule = LayoutDecision.rule(for: commandCandidate?.original ?? typedWord, command: command != nil, vocabulary: settings.layoutVocabulary)
-            guard let candidate = commandCandidate ?? LayoutDecision.candidate(word, current: language, table: table, rule: rule) else { LayoutDiagnostics.emitBoundary(ineligible); return true }
+            guard let candidate = commandCandidate ?? LayoutDecision.candidate(word, current: language, table: table, rule: rule) else { boundarySkipped(ineligible); return true }
             if rule == .keep { return true }
-            guard command != nil || rule == .convert || dictionaries.count == 2 else { LayoutDiagnostics.emit(.noDictionaries); return true }
+            guard command != nil || rule == .convert || dictionaries.count == 2 else { boundarySkipped(.noDictionaries); return true }
             if let trigger = event.copy() {
                 let boundary = LayoutReplayStroke(stroke, text: command != nil ? table.string([stroke], in: language.other) : (table.isBoundary(stroke) ? (literal ?? table.string([stroke], in: language)) : nil))
-                let job = PendingCorrection(candidate: candidate, token: generation, pid: LayoutFrontmost.shared.pid, command: command != nil, learningInput: completedInput?.matching(candidate), plan: LayoutCorrection(word: word, boundary: boundary, now: ProcessInfo.processInfo.systemUptime))
+                let job = PendingCorrection(candidate: candidate, token: generation, pid: LayoutFrontmost.shared.pid, command: command != nil, learningInput: completedInput?.matching(candidate), plan: state.correction(word: word, boundary: boundary, now: ProcessInfo.processInfo.systemUptime))
                 armWatchdog()
                 correction = job
                 decisionDeadline.begin(id: job.id)
@@ -479,6 +482,12 @@ public final class LayoutModule {
             LayoutDiagnostics.emit(.correctionFailedSend)
         }
         return true
+    }
+    private func boundarySkipped(_ event: LayoutLogEvent) {
+        LayoutDiagnostics.emit(event)
+    }
+    private func boundarySkipped(_ diagnostic: LayoutBoundaryDiagnostic) {
+        LayoutDiagnostics.emitBoundary(diagnostic)
     }
     private func releaseCorrection(id: UUID, operation: Int) {
         guard Thread.isMainThread else {
@@ -510,7 +519,7 @@ public final class LayoutModule {
         lock.unlock()
         var answers: [LayoutLanguage: Bool] = [:]
         let rule = LayoutDecision.rule(for: job.candidate.original, command: job.command, vocabulary: settings.layoutVocabulary)
-        let decision = job.command ? (reason: rule == .keep ? nil : LayoutCandidate.ConversionReason.knownWord, suffix: [LayoutReplayStroke]()) : LayoutDecision.conversion(job.plan.word, current: job.candidate.language, table: decisionTable, rule: rule, vocabulary: settings.layoutVocabulary, previousContext: previousContext) { [self] text, language in
+        let decision = job.command ? (reason: rule == .keep ? nil : LayoutCandidate.ConversionReason.knownWord, suffix: [LayoutReplayStroke](), rejection: Optional<LayoutLogEvent>.none) : LayoutDecision.conversion(job.plan.word, current: job.candidate.language, table: decisionTable, rule: rule, vocabulary: settings.layoutVocabulary, previousContext: previousContext) { [self] text, language in
             let known = dictionaryCache.known(text, language: language) {
                 guard let dictionary = dictionaries[language] else { return false }
                 return NSSpellChecker.shared.checkSpelling(of: text, startingAt: 0, language: dictionary, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
@@ -526,7 +535,8 @@ public final class LayoutModule {
         if !decision.suffix.isEmpty { active.learningInput = nil }
         correction = active
         if reason == nil {
-            if answers[active.candidate.language] == true { LayoutDiagnostics.emit(.dictionaryOriginalWord) }
+            if let rejection = decision.rejection { LayoutDiagnostics.emit(rejection) }
+            else if answers[active.candidate.language] == true { LayoutDiagnostics.emit(.dictionaryOriginalWord) }
             else if answers[active.candidate.language.other] == false { LayoutDiagnostics.emit(.dictionaryAlternateUnknown) }
             else { LayoutDiagnostics.emit(.dictionaryNo) }
             correction = nil
@@ -554,7 +564,7 @@ public final class LayoutModule {
                     for item in active.plan.tail { learning.continued(by: item.stroke, table: table) }
                 }
             } else { learning.cancel() }
-        } else { learning.cancel(); state.reset(); diagnostics.reset(.correction) }
+        } else { learning.cancel(); state.reset(reason: .correction); diagnostics.reset(.correction) }
         let recipient = eventQueue.target
         if let trigger = takeQueuedTrigger(operation: operation, current: target), recipient == target {
             if replaced, !IsSecureEventInputEnabled() {
@@ -648,7 +658,7 @@ public final class LayoutModule {
             }
             if let failure = self.replayFailure(token: token, pid: pid, language: language) {
                 LayoutDiagnostics.emitOutcome(failure.toggleEvent, counts: counts, bundleID: bundleID)
-                self.invalidate()
+                self.invalidate(resetReason: .correction)
                 return
             }
             self.manualApplying = true
@@ -667,7 +677,7 @@ public final class LayoutModule {
                 } else { self.learning.cancel() }
                 self.state.manualCompleted(replacement, table: table, keepQuotes: keepQuotes)
                 self.diagnostics.reset(.correction)
-            } else { self.learning.cancel(); self.state.reset(); self.diagnostics.reset(.correction) }
+            } else { self.learning.cancel(); self.state.reset(reason: .correction); self.diagnostics.reset(.correction) }
             self.finishPending(retyping: failure == nil ? replacement.target : nil, source: language, closing: replacement.tail + (replacement.trailingSpace ? [LayoutReplayStroke(LayoutStroke(49))] : []))
         }
     }
@@ -762,7 +772,10 @@ public final class LayoutModule {
         let hadEvents = eventQueue.hasEvents
         let previousOperation = eventQueue.operation
         let trigger = eventQueue.takeTrigger(operation: operation, current: current)
-        if eventQueue.operation != previousOperation, hadEvents { diagnostics.reset(.eventQueueCancelled) }
+        if eventQueue.operation != previousOperation, hadEvents {
+            diagnostics.reset(.eventQueueCancelled)
+            LayoutDiagnostics.emitReset(.eventQueueCancelled)
+        }
         return trigger
     }
     private func cancelPending(reason: LayoutLogEvent? = nil, resetReason: LayoutEmptyWordReason? = nil, sourceOrigin: LayoutSourceOrigin? = nil) {
@@ -784,7 +797,7 @@ public final class LayoutModule {
         manualApplying = false
         if resetReason == .layoutSwitch || resetReason == nil && cancellation == .correctionLayout {
             LayoutDiagnostics.emitSourceChange(state.resetForLayoutSwitch(via: sourceOrigin ?? LayoutCurrentSource.shared.origin, sourceAvailable: LayoutCurrentSource.shared.value != nil))
-        } else { state.reset() }
+        } else { state.reset(reason: resetReason ?? .reset(reason)) }
         option.reset()
         inputContext = false
         if IsSecureEventInputEnabled() { retainedQueue.cancel(); return }
@@ -813,17 +826,25 @@ public final class LayoutModule {
         guard retainedQueue.isPending else { return false }
         diagnostics.reset(.activationRetained)
         option.reset()
-        guard let copy = event.copy() else { retainedQueue.cancel(); state.reset(); return false }
+        guard let copy = event.copy() else { retainedQueue.cancel(); state.reset(reason: .retainedCopy); return false }
         return retainedQueue.append(copy, recipient: LayoutFrontmost.shared.activation.retainedRecipient(for: event), state: &state)
     }
     private func replayHeld(_ events: [CGEvent], pid: pid_t?) {
         let recipient = LayoutFrontmost.currentActivation
-        guard pid == recipient.pid, let operation = retainedQueue.begin(events, recipient: recipient) else { return }
+        guard !events.isEmpty else { return }
+        guard pid == recipient.pid, let operation = retainedQueue.begin(events, recipient: recipient) else { diagnostics.reset(.replayRejected); LayoutDiagnostics.emitReset(.replayRejected); return }
         let deliver = { [weak self] in
             guard let self else { return }
             self.lock.lock(); defer { self.lock.unlock() }
-            guard let batch = self.retainedQueue.finish(operation: operation, recipient: LayoutFrontmost.currentActivation) else { return }
-            LayoutEventDelivery.deliverRetained(batch.events, pid: batch.recipient.pid, operation: operation,
+            guard let batch = self.retainedQueue.finish(operation: operation, recipient: LayoutFrontmost.currentActivation) else { self.diagnostics.reset(.replayRejected); return }
+            var refusalReported = false
+            func refused() {
+                guard !refusalReported else { return }
+                refusalReported = true
+                self.diagnostics.reset(.replayRejected)
+                LayoutDiagnostics.emitReset(.replayRejected)
+            }
+            let delivered = LayoutEventDelivery.deliverRetained(batch.events, pid: batch.recipient.pid, operation: operation,
                 currentOperation: { self.retainedQueue.operation },
                 isMainThread: { Thread.isMainThread }, secure: { IsSecureEventInputEnabled() },
                 currentPID: { LayoutFrontmost.currentPID }, activationEpoch: batch.recipient.epoch,
@@ -836,24 +857,35 @@ public final class LayoutModule {
                     if let table = self.table, self.state.replayedEvent(event, table: table, language: self.currentLanguage ?? .english, literal: self.retainedLiteral(event, table: table, ownOnly: false), keepQuotes: self.keepQuotes) {
                         LayoutDiagnostics.emit(.mixedLayout)
                     }
-                    self.post(event, pid: recipient)
+                    if !self.post(event, pid: recipient) { refused() }
                 }
+            if !delivered { refused() }
         }
         if Thread.isMainThread { deliver() } else { DispatchQueue.main.async(execute: deliver) }
     }
     private func finishPending(retyping language: LayoutLanguage? = nil, source: LayoutLanguage? = nil, closing: [LayoutReplayStroke] = []) {
         guard Thread.isMainThread else { return }
         guard !tapShutdown.isRequested else { tapShutdown.wake(); return }
-        guard !IsSecureEventInputEnabled() else { invalidate(); return }
+        guard !IsSecureEventInputEnabled() else { invalidate(resetReason: .secure); return }
         guard eventQueue.target == target else { invalidate(reason: .appSwitch); return }
         guard LayoutCurrentSource.shared.value == currentLanguage else { invalidate(reason: .layoutSwitch); return }
         let original = target
         let hadEvents = eventQueue.hasEvents
         let previousOperation = eventQueue.operation
         let finished = eventQueue.finishProcessed(operation: operation, current: original)
-        if eventQueue.operation != previousOperation, hadEvents { diagnostics.reset(.eventQueueCancelled) }
+        if eventQueue.operation != previousOperation, hadEvents {
+            diagnostics.reset(.eventQueueCancelled)
+            LayoutDiagnostics.emitReset(.eventQueueCancelled)
+        }
         guard let batch = finished else { return }
-        if let trigger = batch.trigger { post(trigger, pid: original.pid) }
+        var refusalReported = false
+        func refused(_ reason: LayoutEmptyWordReason) {
+            diagnostics.reset(reason)
+            guard !refusalReported else { return }
+            refusalReported = true
+            LayoutDiagnostics.emitReset(reason)
+        }
+        if let trigger = batch.trigger, !post(trigger, pid: original.pid) { refused(.replayRejected) }
         if let language, let source, let table {
             var replay = LayoutBoundaryReplay()
             for item in closing { _ = replay.rendered(item, table: table, target: language) }
@@ -872,14 +904,14 @@ public final class LayoutModule {
             }
         }
         for event in batch.events {
-            guard !IsSecureEventInputEnabled(), LayoutFrontmost.currentPID == original.pid else { diagnostics.reset(.eventQueueCancelled); return }
+            guard !IsSecureEventInputEnabled(), LayoutFrontmost.currentPID == original.pid else { refused(.eventQueueCancelled); return }
             if stopped || recording || original.generation != generation {
-                diagnostics.reset(.eventQueueCancelled)
-                post(event, pid: original.pid)
+                refused(.eventQueueCancelled)
+                if !post(event, pid: original.pid) { refused(.replayRejected) }
             } else if pending {
-                if !eventQueue.append(event) { diagnostics.reset(.eventQueueCancelled) }
+                if !eventQueue.append(event) { refused(.eventQueueCancelled) }
             }
-            else if handle(event.type, event, allowOptionTap: false) { post(event, pid: original.pid) }
+            else if handle(event.type, event, allowOptionTap: false), !post(event, pid: original.pid) { refused(.replayRejected) }
         }
     }
     private func retainedLiteral(_ event: CGEvent, table: LayoutTable, ownOnly: Bool = true) -> String? {

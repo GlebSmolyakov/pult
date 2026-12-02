@@ -40,7 +40,7 @@ final class LayoutTokenFixture {
         let key = table.string(LayoutDecision.wordStrokes(word, table: table), in: source)
         let rule = vocabulary?.action(for: key)
         guard let candidate = LayoutDecision.candidate(word, current: source, table: table, rule: rule) else { return }
-        var plan = LayoutCorrection(word: word, boundary: LayoutReplayStroke(stroke, text: table.string([stroke], in: source)), now: 0)
+        var plan = state.correction(word: word, boundary: LayoutReplayStroke(stroke, text: table.string([stroke], in: source)), now: 0)
         let decision = LayoutDecision.conversion(word, current: source, table: table, rule: rule, vocabulary: vocabulary, previousContext: state.previousWordContext(before: plan), known: known)
         reason = decision.reason
         plan.preserveWordSuffix(decision.suffix)

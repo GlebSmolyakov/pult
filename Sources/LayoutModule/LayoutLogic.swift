@@ -232,17 +232,20 @@ public final class LayoutCurrentSource: @unchecked Sendable {
 }
 
 public enum LayoutDecision {
-    public static func conversion(_ strokes: [LayoutStroke], current: LayoutLanguage, table: LayoutTable, rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, previousContext: LayoutWordContext = .empty, known: (String, LayoutLanguage) -> Bool) -> (reason: LayoutCandidate.ConversionReason?, suffix: [LayoutReplayStroke]) {
-        guard let candidate = candidate(strokes, current: current, table: table, rule: rule) else { return (nil, []) }
-        let reason = candidate.conversionReason(rule: rule, vocabulary: vocabulary, previousContext: previousContext, known: known)
+    public static func conversion(_ strokes: [LayoutStroke], current: LayoutLanguage, table: LayoutTable, rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, previousContext: LayoutWordContext = .empty, known: (String, LayoutLanguage) -> Bool) -> (reason: LayoutCandidate.ConversionReason?, suffix: [LayoutReplayStroke], rejection: LayoutLogEvent?) {
+        guard let candidate = candidate(strokes, current: current, table: table, rule: rule) else { return (nil, [], nil) }
+        let decision = candidate.conversion(rule: rule, vocabulary: vocabulary, previousContext: previousContext, known: known)
+        let reason = decision.reason
         guard current == .english, rule == nil, vocabulary?.action(for: candidate.original) == nil,
-              reason == nil || reason == .letters else { return (reason, []) }
+              reason == nil || reason == .letters else { return (reason, [], decision.rejection) }
         let suffix = Array(strokes.reversed().prefix { [",", "."].contains(table.string([$0], in: current)) }.reversed())
         guard !suffix.isEmpty, suffix.count < strokes.count, !known(candidate.original, current),
-              let prefix = self.candidate(Array(strokes.dropLast(suffix.count)), current: current, table: table),
-              let prefixReason = prefix.conversionReason(vocabulary: vocabulary, previousContext: previousContext, known: known),
-              prefixReason != .letters else { return (reason, []) }
-        return (prefixReason, suffix.map { LayoutReplayStroke($0, text: table.string([$0], in: current)) })
+              let prefix = self.candidate(Array(strokes.dropLast(suffix.count)), current: current, table: table) else { return (reason, [], decision.rejection) }
+        let prefixDecision = prefix.conversion(vocabulary: vocabulary, previousContext: previousContext, known: known)
+        guard let prefixReason = prefixDecision.reason, prefixReason != .letters else {
+            return (reason, [], reason == nil ? (prefixDecision.rejection ?? decision.rejection) : nil)
+        }
+        return (prefixReason, suffix.map { LayoutReplayStroke($0, text: table.string([$0], in: current)) }, nil)
     }
     public static func wordStrokes(_ strokes: [LayoutStroke], table: LayoutTable) -> [LayoutStroke] {
         Array(strokes.filter { !$0.keepsQuote }.drop(while: { table.isBoundary($0) }))

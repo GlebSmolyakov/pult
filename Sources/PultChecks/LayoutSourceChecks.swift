@@ -48,8 +48,6 @@ private struct SourceTyping {
         if current != language || sourceUnavailable { sourceChanged(current, via: source.origin) }
         if event.type == .keyUp { return nil }
         if event.type == .flagsChanged {
-            state.modifiersChanged(event.flags)
-            if event.flags.contains(.maskSecondaryFn) { diagnostics.reset(.function) }
             return nil
         }
         guard event.type == .keyDown else { state.reset(); diagnostics.reset(.click); return nil }
@@ -574,6 +572,7 @@ private func layoutEmptyWordContextChecks(table: LayoutTable) throws {
     var function = SourceTyping(.english)
     function.key(try sourceEvent(letter, text: ""), table: table)
     function.key(try sourceEvent(LayoutStroke(63), text: "", type: .flagsChanged, modifiers: .maskSecondaryFn), table: table)
+    check(function.state.word.strokes.isEmpty)
     try boundary(&function, after: .function)
     var separated = SourceTyping(.english)
     separated.key(try sourceEvent(letter, text: ""), table: table)
