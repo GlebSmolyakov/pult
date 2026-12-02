@@ -33,6 +33,7 @@ public func historyPanelSize(visibleFrame: CGRect) -> CGSize {
     }
 
     public var screenshotInProgress: Bool { panel.screenshotInProgress }
+    public var previewScrollOrigin: NSPoint? { panel.previewScrollOrigin }
     public func appearanceMenu() -> NSMenu { panel.appearanceMenu() }
     public func setRowState(active: Bool, hoveredRow: Int? = nil) {
         panel.activeForRendering = active

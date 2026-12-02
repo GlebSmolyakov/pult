@@ -455,6 +455,14 @@ private final class PreviewRequests: @unchecked Sendable {
     }()
     private let metadata = PreviewMetadata()
     private let previewHeading = HistoryLabel(labelWithString: "")
+    private struct TextPreviewContent: Equatable {
+        let keys: [String]
+        let text: String
+        let records: [String]
+        let code: Bool
+    }
+    private var textPreviewContent: TextPreviewContent?
+    private var textPreviewQuery = ""
     private let destinationName = HistoryLabel(labelWithString: "Приложение неизвестно")
     private let destinationIcon = NSImageView()
     private let insertButton = AccentButton(title: "Вставить ↩", target: nil, action: nil)
@@ -475,6 +483,7 @@ private final class PreviewRequests: @unchecked Sendable {
     var visibleFrameForRendering: CGRect?
     var rendersOffscreen = false
     private(set) var previewPending = false
+    var previewScrollOrigin: NSPoint? { (preview.subviews.first as? PreviewTextScroll)?.contentView.bounds.origin }
     override var canBecomeKey: Bool { true }
 
     private let createSnippet: (SnippetDraft) -> Void
@@ -779,6 +788,7 @@ private final class PreviewRequests: @unchecked Sendable {
 
     func resetForOpening() {
         screenshotDepth = 0
+        textPreviewContent = nil
         model.beginPresentation()
         model.tab = .recent
         setSearchQuery("")
@@ -1127,6 +1137,7 @@ private final class PreviewRequests: @unchecked Sendable {
     }
 
     private func fillPreview(_ view: NSView) {
+        textPreviewContent = nil
         preview.subviews.forEach { $0.removeFromSuperview() }
         view.translatesAutoresizingMaskIntoConstraints = false
         compressible(view)
@@ -1134,7 +1145,44 @@ private final class PreviewRequests: @unchecked Sendable {
         NSLayoutConstraint.activate([view.leadingAnchor.constraint(equalTo: preview.leadingAnchor), view.trailingAnchor.constraint(equalTo: preview.trailingAnchor), view.topAnchor.constraint(equalTo: preview.topAnchor), view.bottomAnchor.constraint(equalTo: preview.bottomAnchor)])
     }
     private func textPreview(_ text: String, title: String? = nil, records: [String] = [], code: Bool = false) {
+        if let title {
+            previewHeading.stringValue = title
+            previewHeading.isHidden = false
+            metadata.isHidden = true
+        }
+        let content = TextPreviewContent(keys: table.selectedRowIndexes.map { rows[$0].key }, text: text, records: records, code: code)
+        let existing = content == textPreviewContent ? preview.subviews.first as? PreviewTextScroll : nil
+        if existing != nil && textPreviewQuery == model.query { return }
+        let attributed = NSMutableAttributedString(attributedString: historyHighlightedText(text, query: model.query, code: code))
+        var offset = 0
+        for record in records.dropLast() {
+            offset += (record as NSString).length
+            if offset < attributed.length {
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.paragraphSpacing = 8
+                let range = (text as NSString).paragraphRange(for: NSRange(location: offset, length: 0))
+                attributed.addAttribute(.paragraphStyle, value: paragraph, range: range)
+            }
+            offset += 1
+        }
+        textPreviewQuery = model.query
+        let typesetter = URLTypesetter()
+        typesetter.prepare(attributed)
+        if let scroll = existing, let view = scroll.documentView as? PreviewTextView {
+            let origin = scroll.contentView.bounds.origin
+            let ranges = view.selectedRanges
+            view.textStorage?.setAttributedString(attributed)
+            view.layoutManager?.typesetter = typesetter
+            view.selectedRanges = ranges
+            if let container = view.textContainer {
+                view.layoutManager?.ensureLayout(forBoundingRect: view.visibleRect, in: container)
+            }
+            scroll.contentView.scroll(to: origin)
+            scroll.reflectScrolledClipView(scroll.contentView)
+            return
+        }
         let scroll = PreviewTextScroll()
+        scroll.contentView = PreviewTextClipView()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         scroll.contentView.drawsBackground = false
@@ -1153,29 +1201,16 @@ private final class PreviewRequests: @unchecked Sendable {
         view.autoresizingMask = [.width]
         view.textContainer?.containerSize = NSSize(width: max(1, preview.bounds.width - 8), height: CGFloat.greatestFiniteMagnitude)
         view.textContainer?.widthTracksTextView = true
-        let attributed = NSMutableAttributedString(attributedString: historyHighlightedText(text, query: model.query, code: code))
-        var offset = 0
-        for record in records.dropLast() {
-            offset += (record as NSString).length
-            if offset < attributed.length {
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.paragraphSpacing = 8
-                let range = (text as NSString).paragraphRange(for: NSRange(location: offset, length: 0))
-                attributed.addAttribute(.paragraphStyle, value: paragraph, range: range)
-            }
-            offset += 1
-        }
         view.textStorage?.setAttributedString(attributed)
-        let typesetter = URLTypesetter()
-        typesetter.prepare(attributed)
         view.layoutManager?.typesetter = typesetter
+        view.setSelectedRange(NSRange(location: 0, length: 0))
         scroll.documentView = view
         fillPreview(scroll)
-        if let title {
-            previewHeading.stringValue = title
-            previewHeading.isHidden = false
-            metadata.isHidden = true
-        }
+        textPreviewContent = content
+        contentView?.layoutSubtreeIfNeeded()
+        scroll.layoutSubtreeIfNeeded()
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
     private func fillSecretPreview(_ text: String) {
         let lines = text.components(separatedBy: "\n")
@@ -1216,6 +1251,7 @@ private final class PreviewRequests: @unchecked Sendable {
         textOnlyButton.isEnabled = canInsert && !selection.contains(where: { if case .clip(let record) = $0 { return record.kind == .image }; return false })
         insertButton.title = selection.count > 1 ? "Вставить \(selection.count) ↩" : "Вставить ↩"
         guard rows.indices.contains(table.selectedRow) else {
+            textPreviewContent = nil
             preview.subviews.forEach { $0.removeFromSuperview() }
             metadata.isHidden = true
             metadata.set(image: nil, fields: [])
@@ -1572,6 +1608,10 @@ private final class URLTypesetter: NSATSTypesetter {
     override func draw(_ dirtyRect: NSRect) {
         effectiveAppearance.performAsCurrentDrawingAppearance { historyDrawText { super.draw(dirtyRect) } }
     }
+}
+
+@MainActor private final class PreviewTextClipView: NSClipView {
+    override var isFlipped: Bool { true }
 }
 
 @MainActor private final class PreviewTextScroll: NSScrollView {
