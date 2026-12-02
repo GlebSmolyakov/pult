@@ -142,7 +142,7 @@ public final class LayoutTable {
         guard Thread.isMainThread else { return LayoutCurrentSource.shared.value }
         return LayoutCurrentSource.shared.read(systemCurrent)
     }
-    static func current(for event: CGEvent, table: LayoutTable) -> LayoutLanguage? {
+    static func current(for event: CGEvent, table: LayoutTable) -> (language: LayoutLanguage?, origin: LayoutSourceOrigin) {
         _ = current()
         return LayoutCurrentSource.shared.observeTyping(event, table: table)
     }
@@ -169,6 +169,7 @@ public final class LayoutTable {
 public struct LayoutSourceState {
     public private(set) var value: LayoutLanguage?
     public private(set) var expected: LayoutLanguage?
+    public private(set) var origin: LayoutSourceOrigin = .tisRead
     private var previous: LayoutLanguage?
     private var deadline: TimeInterval = 0
     private let now: () -> TimeInterval
@@ -178,16 +179,19 @@ public struct LayoutSourceState {
         previous = value
         value = language
         expected = language
+        origin = .own
         deadline = now() + 0.3
     }
     public mutating func read(_ observed: LayoutLanguage?) -> LayoutLanguage? {
         if expected != nil, observed == previous, now() < deadline { return value }
+        if observed != value { origin = .tisRead }
         value = observed
         expected = nil
         previous = nil
         return value
     }
-    public mutating func observe(_ observed: LayoutLanguage?) -> LayoutLanguage? {
+    public mutating func observe(_ observed: LayoutLanguage?, via origin: LayoutSourceOrigin = .tis) -> LayoutLanguage? {
+        self.origin = origin
         value = observed
         expected = nil
         previous = nil
@@ -195,7 +199,7 @@ public struct LayoutSourceState {
     }
     public mutating func observeTyping(_ event: CGEvent, table: LayoutTable) -> LayoutLanguage? {
         guard value != nil, let language = table.language(for: event), language != value else { return value }
-        return observe(language)
+        return observe(language, via: .unicode)
     }
 }
 
@@ -204,6 +208,7 @@ public final class LayoutCurrentSource: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private var state = LayoutSourceState()
     public var value: LayoutLanguage? { lock.lock(); defer { lock.unlock() }; return state.value }
+    var origin: LayoutSourceOrigin { lock.lock(); defer { lock.unlock() }; return state.origin }
     func read(_ query: () -> LayoutLanguage?) -> LayoutLanguage? {
         lock.lock(); defer { lock.unlock() }
         return state.read(query())
@@ -212,9 +217,10 @@ public final class LayoutCurrentSource: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return state.observe(language)
     }
-    func observeTyping(_ event: CGEvent, table: LayoutTable) -> LayoutLanguage? {
+    func observeTyping(_ event: CGEvent, table: LayoutTable) -> (language: LayoutLanguage?, origin: LayoutSourceOrigin) {
         lock.lock(); defer { lock.unlock() }
-        return state.observeTyping(event, table: table)
+        let language = state.observeTyping(event, table: table)
+        return (language, state.origin)
     }
     func select(_ language: LayoutLanguage, perform: () -> Bool) -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -278,6 +284,7 @@ public enum LayoutDecision {
 public struct LayoutWordState {
     public private(set) var strokes: [LayoutStroke] = []
     public private(set) var blocked = false
+    public private(set) var mixedLayout = false
     public private(set) var undo: (strokes: [LayoutStroke], language: LayoutLanguage, space: Bool)?
     public init() {}
     public mutating func append(_ stroke: LayoutStroke, letter: Bool, neutral: Bool = false) {
@@ -287,14 +294,15 @@ public struct LayoutWordState {
         strokes.append(stroke)
     }
     public mutating func backspace() { undo = nil; if !strokes.isEmpty { strokes.removeLast() } }
-    public mutating func reset() { strokes.removeAll(); blocked = false; undo = nil }
+    mutating func markMixed() { mixedLayout = true }
+    public mutating func reset() { strokes.removeAll(); mixedLayout = false; blocked = false; undo = nil }
     public mutating func corrected(_ word: [LayoutStroke], from language: LayoutLanguage, space: Bool) {
         reset()
         if space { undo = (word, language, space) }
     }
     public mutating func commandCorrected(_ prefix: [LayoutStroke], letter: LayoutStroke, from language: LayoutLanguage) {
         reset()
-        strokes = [letter]
+        append(letter, letter: true)
         undo = (prefix + [letter], language, false)
     }
     public enum ManualAction: Equatable { case undo, word, selection }

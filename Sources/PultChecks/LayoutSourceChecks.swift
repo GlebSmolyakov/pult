@@ -4,7 +4,7 @@ import PultCore
 
 private func sourceEvent(_ stroke: LayoutStroke, text: String, type: CGEventType = .keyDown, modifiers: CGEventFlags = [], own: Bool = false, sourceState: CGEventSourceStateID? = .hidSystemState, sourcePID: Int64? = 0) throws -> CGEvent {
     let event = try require(CGEvent(keyboardEventSource: nil, virtualKey: stroke.code, keyDown: type != .keyUp))
-    if type == .flagsChanged { event.type = type }
+    event.type = type
     event.flags = stroke.flags.union(modifiers)
     let units = Array(text.utf16)
     event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
@@ -19,19 +19,33 @@ private struct SourceTyping {
     var state = LayoutTypingState()
     var diagnostics = LayoutDiagnostics()
     var messages: [String] = []
+    var sourceMessages: [String] = []
     var language: LayoutLanguage
+    var sourceUnavailable = false
     var resets = 0
     init(_ language: LayoutLanguage) {
         self.language = language
         _ = source.observe(language)
     }
     @discardableResult mutating func key(_ event: CGEvent, table: LayoutTable) -> [LayoutStroke]? {
+        guard event.type == .keyDown || event.type == .keyUp || event.type == .flagsChanged else { state.reset(); diagnostics.reset(.click); return nil }
+        if event.type == .flagsChanged, event.flags.contains(.maskSecondaryFn) {
+            state.modifiersChanged(event.flags)
+            diagnostics.reset(.function)
+        }
         guard let current = source.observeTyping(event, table: table) else {
-            state.reset()
+            if !sourceUnavailable { sourceChanged(nil, via: source.origin) }
+            var units = [UInt16](repeating: 0, count: 8)
+            var count = 0
+            event.keyboardGetUnicodeString(maxStringLength: units.count, actualStringLength: &count, unicodeString: &units)
+            let literal = count > 0 ? String(decoding: units.prefix(count), as: UTF16.self) : nil
+            if event.type == .keyDown, state.replayedKeyDown(UInt16(event.getIntegerValueField(.keyboardEventKeycode)), flags: event.flags, table: table, language: .english, literal: literal) {
+                messages.append(LayoutLogEvent.mixedLayout.rawValue)
+            }
             diagnostics.droppedUnknownLanguage(keyDown: event.type == .keyDown)
             return nil
         }
-        if current != language { state.reset(); diagnostics.reset(.layoutSwitch); resets += 1; language = current }
+        if current != language || sourceUnavailable { sourceChanged(current, via: source.origin) }
         if event.type == .keyUp { return nil }
         if event.type == .flagsChanged {
             state.modifiersChanged(event.flags)
@@ -46,7 +60,7 @@ private struct SourceTyping {
             diagnostics.reset(.substitution)
             return nil
         }
-        let diagnostic = diagnostics.boundary(state.word)
+        let diagnostic = diagnostics.boundary(state.word, mixed: state.mixedLayout)
         let previousCount = state.word.strokes.count
         let previouslyBlocked = state.word.blocked
         let overflowed = state.overflowed
@@ -55,10 +69,331 @@ private struct SourceTyping {
         if let word, LayoutDecision.candidate(word, current: language, table: table) == nil { messages.append(diagnostic.message) }
         return word
     }
+    mutating func sourceChanged(_ current: LayoutLanguage?, via origin: LayoutSourceOrigin) {
+        sourceMessages.append(state.resetForLayoutSwitch(via: origin, sourceAvailable: current != nil).message)
+        diagnostics.reset(.layoutSwitch)
+        resets += 1
+        sourceUnavailable = current == nil
+        if let current { language = current }
+    }
+    mutating func notify(_ current: LayoutLanguage?) {
+        let changed = current != source.value
+        _ = source.observe(current)
+        if changed { sourceChanged(current, via: .tis) }
+    }
+}
+
+private func layoutMixedSourceChecks(table: LayoutTable) throws {
+    let first = try require(table.strokes(for: "y", in: .english)?.first)
+    let second = try require(table.strokes(for: "e", in: .english)?.first)
+    let following = try require(table.strokes(for: "ghbdtn", in: .english))
+    for notification in [false, true] {
+        for boundary: UInt16 in [49, 36, 48] {
+            var typed = SourceTyping(.russian)
+            typed.key(try sourceEvent(first, text: "н"), table: table)
+            if notification { typed.notify(.english) }
+            typed.key(try sourceEvent(second, text: "e"), table: table)
+            check(typed.state.mixedLayout)
+            check(typed.state.learningInput(current: .english, table: table) == nil)
+            let manual = try require(typed.state.manualReplacement(current: .english, table: table))
+            expectEqual(manual.word, [second])
+            expectEqual(manual.target, .russian)
+            expectEqual(typed.sourceMessages, ["run reset: layout switch via \(notification ? "tis" : "unicode") mid-word"])
+            let word = try require(typed.key(try sourceEvent(LayoutStroke(boundary), text: boundary == 49 ? " " : ""), table: table))
+            check(LayoutDecision.candidate(word, current: typed.language, table: table) == nil)
+            expectEqual(typed.messages, ["boundary: skip mixed layout"])
+            check(!typed.state.mixedLayout)
+            check(typed.state.learningInput(current: .english, table: table) == nil)
+            for stroke in following { typed.key(try sourceEvent(stroke, text: table.string([stroke], in: .english)), table: table) }
+            expectEqual(typed.state.learningInput(current: .english, table: table)?.word, "ghbdtn")
+            let next = try require(typed.key(try sourceEvent(LayoutStroke(49), text: " "), table: table))
+            let candidate = try require(LayoutDecision.candidate(next, current: typed.language, table: table))
+            check(candidate.shouldConvert { text, language in text == "привет" && language == .russian })
+            let correction = LayoutCorrection(word: next, boundary: LayoutReplayStroke(LayoutStroke(49), text: " "), now: 0)
+            var visible = "нe ghbdtn"
+            check(correction.perform(table: table, target: .russian, select: { true }, send: { item in
+                if item.stroke.code == 51 { visible.removeLast() }
+                else { visible += item.text ?? table.string([item.stroke], in: .russian) }
+                return true
+            }))
+            expectEqual(visible, "нe привет")
+            expectEqual(typed.messages, ["boundary: skip mixed layout"])
+        }
+    }
+    var beforeSpace = SourceTyping(.english)
+    beforeSpace.key(try sourceEvent(LayoutStroke(36), text: ""), table: table)
+    beforeSpace.messages.removeAll()
+    for text in ["f", "xnj"] {
+        for stroke in try require(table.strokes(for: text, in: .english)) {
+            beforeSpace.key(try sourceEvent(stroke, text: table.string([stroke], in: .english)), table: table)
+        }
+        beforeSpace.notify(.russian)
+        expectEqual(try beforeSpace.key(sourceEvent(LayoutStroke(49), text: " "), table: table), [])
+    }
+    expectEqual(beforeSpace.messages, ["boundary: skip mixed layout", "boundary: skip mixed layout"])
+    expectEqual(beforeSpace.sourceMessages, [
+        "run reset: layout switch via tis mid-word",
+        "run reset: layout switch via unicode between-words",
+        "run reset: layout switch via tis mid-word"
+    ])
+    for (prefix, mixed) in [("", false), ("123", true), (".", true), (",", true), ("[", true), (";", true), ("\"", true), ("y", true), ("y-", false), (String(repeating: "y", count: 65), false)] {
+        var typed = SourceTyping(.english)
+        for stroke in try require(table.strokes(for: prefix, in: .english)) {
+            typed.key(try sourceEvent(stroke, text: table.string([stroke], in: .english)), table: table)
+        }
+        typed.notify(.russian)
+        expectEqual(typed.state.mixedLayout, mixed)
+    }
+    for boundaryWhileUnknown in [false, true] {
+        var unknown = SourceTyping(.russian)
+        unknown.key(try sourceEvent(first, text: "н"), table: table)
+        unknown.notify(nil)
+        unknown.key(try sourceEvent(first, text: "н", type: .keyUp), table: table)
+        unknown.key(try sourceEvent(LayoutStroke(58), text: "", type: .flagsChanged, modifiers: .maskAlternate), table: table)
+        check(!unknown.state.mixedLayout)
+        if boundaryWhileUnknown { unknown.key(try sourceEvent(LayoutStroke(49), text: " "), table: table) }
+        unknown.notify(.english)
+        unknown.key(try sourceEvent(second, text: "e"), table: table)
+        let word = try require(unknown.key(try sourceEvent(LayoutStroke(49), text: " "), table: table))
+        check(LayoutDecision.candidate(word, current: .english, table: table) != nil)
+        expectEqual(unknown.messages, [])
+        expectEqual(unknown.sourceMessages, ["run reset: layout switch via tis mid-word", "run reset: layout switch via tis between-words"])
+    }
+    for (type, code, flags): (CGEventType, UInt16, CGEventFlags) in [
+        (.leftMouseDown, 0, []), (.rightMouseDown, 0, []), (.otherMouseDown, 0, []),
+        (.flagsChanged, 63, .maskSecondaryFn), (.keyDown, 123, []), (.keyDown, 0, .maskCommand), (.keyDown, 120, [])
+    ] {
+        var moved = SourceTyping(.russian)
+        moved.key(try sourceEvent(first, text: "н"), table: table)
+        moved.key(try sourceEvent(second, text: "e"), table: table)
+        check(moved.state.mixedLayout)
+        moved.notify(nil)
+        moved.key(try sourceEvent(LayoutStroke(code), text: "", type: type, modifiers: flags), table: table)
+        check(!moved.state.mixedLayout)
+        moved.notify(.english)
+        for stroke in following { moved.key(try sourceEvent(stroke, text: table.string([stroke], in: .english)), table: table) }
+        let word = try require(moved.key(try sourceEvent(LayoutStroke(49), text: " "), table: table))
+        let candidate = try require(LayoutDecision.candidate(word, current: .english, table: table))
+        check(candidate.shouldConvert { text, language in text == "привет" && language == .russian })
+        let correction = LayoutCorrection(word: word, boundary: LayoutReplayStroke(LayoutStroke(49), text: " "), now: 0)
+        var visible = "ghbdtn"
+        check(correction.perform(table: table, target: .russian, select: { true }, send: { item in
+            if item.stroke.code == 51 { visible.removeLast() }
+            else { visible += item.text ?? table.string([item.stroke], in: .russian) }
+            return true
+        }))
+        expectEqual(visible, "привет")
+        expectEqual(moved.messages, [])
+    }
+    for separator in ["-", "\""] {
+        var unknown = SourceTyping(.russian)
+        unknown.key(try sourceEvent(first, text: "н"), table: table)
+        unknown.notify(nil)
+        let stroke = try require(table.strokes(for: separator, in: .russian)?.first)
+        unknown.key(try sourceEvent(stroke, text: separator), table: table)
+        check(!unknown.state.mixedLayout)
+        if separator == "\"" { unknown.key(try sourceEvent(LayoutStroke(49), text: " "), table: table) }
+        expectEqual(unknown.messages, [])
+        unknown.notify(.english)
+        for stroke in following { unknown.key(try sourceEvent(stroke, text: table.string([stroke], in: .english)), table: table) }
+        let word = try require(unknown.key(try sourceEvent(LayoutStroke(49), text: " "), table: table))
+        let candidate = try require(LayoutDecision.candidate(word, current: .english, table: table))
+        check(candidate.shouldConvert { text, language in text == "привет" && language == .russian })
+        expectEqual(unknown.messages, [])
+    }
+    var erased = SourceTyping(.english)
+    erased.key(try sourceEvent(first, text: "y"), table: table)
+    erased.key(try sourceEvent(LayoutStroke(51), text: ""), table: table)
+    erased.notify(.russian)
+    check(!erased.state.mixedLayout)
+    var repeated = SourceTyping(.english)
+    repeated.key(try sourceEvent(first, text: "y"), table: table)
+    repeated.notify(.russian)
+    repeated.notify(.english)
+    repeated.key(try sourceEvent(second, text: "e"), table: table)
+    expectEqual(try repeated.key(sourceEvent(LayoutStroke(49), text: " "), table: table), [])
+    expectEqual(repeated.messages, ["boundary: skip mixed layout"])
+    expectEqual(repeated.sourceMessages, Array(repeating: "run reset: layout switch via tis mid-word", count: 2))
+    for boundary in [false, true] {
+        var retained = SourceTyping(.russian)
+        retained.key(try sourceEvent(first, text: "н"), table: table)
+        retained.notify(.english)
+        var queue = LayoutRetainedQueue<CGEvent>()
+        let recipient = LayoutActivation(pid: 100, epoch: 1)
+        let operation = try require(queue.begin([try sourceEvent(first, text: "н", type: .keyUp)], recipient: recipient))
+        check(queue.append(try sourceEvent(second, text: "e"), recipient: recipient, state: &retained.state))
+        if boundary { check(queue.append(try sourceEvent(LayoutStroke(49), text: " "), recipient: recipient, state: &retained.state)) }
+        check(!retained.state.mixedLayout)
+        let batch = try require(queue.finish(operation: operation, recipient: recipient))
+        for event in batch.events where event.type == .keyDown {
+            let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+            if retained.state.replayedKeyDown(code, flags: event.flags, table: table, language: .english, literal: nil) {
+                retained.messages.append(LayoutLogEvent.mixedLayout.rawValue)
+            }
+        }
+        if !boundary { retained.key(try sourceEvent(LayoutStroke(49), text: " "), table: table) }
+        check(!retained.state.mixedLayout)
+        check(!retained.messages.contains("boundary: skip mixed layout"))
+    }
+    for keepQuotes in [false, true] {
+        var quote = SourceTyping(.english)
+        quote.key(try sourceEvent(first, text: "y"), table: table)
+        quote.notify(.russian)
+        let stroke = try require(table.strokes(for: "\"", in: .russian)?.first)
+        expectEqual(quote.state.replayedKeyDown(stroke.code, flags: stroke.flags, table: table, language: .english, literal: "\"", keepQuotes: keepQuotes), !keepQuotes)
+        expectEqual(quote.state.mixedLayout, keepQuotes)
+        expectEqual(quote.state.replayedKeyDown(49, flags: [], table: table, language: .russian, literal: " "), keepQuotes)
+    }
+    var provenance = LayoutSourceState(now: { 0 })
+    _ = provenance.observe(.english)
+    provenance.selected(.russian)
+    expectEqual(provenance.origin, .own)
+    expectEqual(provenance.read(.english), .russian)
+    expectEqual(provenance.origin, .own)
+    _ = provenance.observeTyping(try sourceEvent(second, text: "e"), table: table)
+    expectEqual(provenance.origin, .unicode)
+    _ = provenance.read(.russian)
+    expectEqual(provenance.origin, .tisRead)
+    for origin: LayoutSourceOrigin in [.own, .activationReplay] {
+        var state = LayoutTypingState()
+        expectEqual(state.resetForLayoutSwitch(via: origin).message, "run reset: layout switch via \(origin.rawValue) between-words")
+        state.keyDown(first, letter: true)
+        expectEqual(state.resetForLayoutSwitch(via: origin).message, "run reset: layout switch via \(origin.rawValue) mid-word")
+    }
+}
+
+private func layoutMixedResetChecks(table: LayoutTable) throws {
+    let next = try require(table.strokes(for: "ghbdtn", in: .english))
+    func mixed() -> LayoutTypingState {
+        var state = LayoutTypingState()
+        state.keyDown(16, flags: [], table: table, language: .russian)
+        state.resetForLayoutSwitch(via: .unicode)
+        state.keyDown(14, flags: [], table: table, language: .english)
+        check(state.mixedLayout)
+        return state
+    }
+    func converted(_ original: LayoutTypingState, label: String) throws {
+        var state = original
+        check(!state.mixedLayout, label)
+        for stroke in next { state.keyDown(stroke.code, flags: stroke.flags, table: table, language: .english) }
+        check(!state.mixedLayout, label)
+        let input = try require(state.learningInput(current: .english, table: table))
+        expectEqual(input.word, "ghbdtn")
+        let word = try require(state.keyDown(49, flags: [], table: table, language: .english))
+        let candidate = try require(LayoutDecision.candidate(word, current: .english, table: table))
+        check(candidate.shouldConvert { text, language in text == "привет" && language == .russian }, label)
+        let plan = LayoutCorrection(word: word, boundary: LayoutReplayStroke(LayoutStroke(49), text: " "), now: 0)
+        var visible = "ghbdtn"
+        check(plan.perform(table: table, target: .russian, select: { true }, send: { item in
+            if item.stroke.code == 51 { visible.removeLast() }
+            else { visible += item.text ?? table.string([item.stroke], in: .russian) }
+            return true
+        }), label)
+        visible += " "
+        expectEqual(visible, "привет ")
+    }
+    var overflow = SourceTyping(.russian)
+    for _ in 0..<65 { overflow.key(try sourceEvent(LayoutStroke(16), text: "н"), table: table) }
+    check(overflow.state.word.blocked)
+    check(overflow.state.word.strokes.isEmpty)
+    for _ in 0..<65 { overflow.key(try sourceEvent(LayoutStroke(51), text: ""), table: table) }
+    check(overflow.state.strokes.isEmpty)
+    overflow.key(try sourceEvent(LayoutStroke(57), text: "", type: .flagsChanged), table: table)
+    overflow.notify(.english)
+    expectEqual(overflow.sourceMessages, ["run reset: layout switch via tis between-words"])
+    try converted(overflow.state, label: "65 letters erased before source switch")
+    for (label, reset): (String, (inout LayoutTypingState) -> Void) in [
+        ("context/app/secure", { $0.reset() }),
+        ("Fn", { $0.modifiersChanged(.maskSecondaryFn) }),
+        ("unknown source", { $0.resetForLayoutSwitch(via: .tis, sourceAvailable: false) })
+    ] {
+        var state = mixed()
+        reset(&state)
+        try converted(state, label: label)
+    }
+    for code: UInt16 in [49, 36, 48, 53, 123, 124, 125, 126, 115, 119, 116, 121, 117, 120, 122, 99, 118] {
+        for replay in [false, true] {
+            var state = mixed()
+            if replay {
+                let skip = state.replayedKeyDown(code, flags: [], table: table, language: .english, literal: nil)
+                expectEqual(skip, [49, 36, 48].contains(code))
+            } else { state.keyDown(code, flags: [], table: table, language: .english) }
+            try converted(state, label: "reset key \(code), replay \(replay)")
+        }
+    }
+    for flags: CGEventFlags in [.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn] {
+        for replay in [false, true] {
+            var state = mixed()
+            if replay { check(!state.replayedKeyDown(0, flags: flags, table: table, language: .english, literal: nil)) }
+            else { state.keyDown(0, flags: flags, table: table, language: .english) }
+            try converted(state, label: "modifier reset")
+        }
+    }
+    for type: CGEventType in [.leftMouseDown, .rightMouseDown, .otherMouseDown] {
+        for appended in [false, true] {
+            var state = mixed()
+            var queue = LayoutRetainedQueue<CGEvent>()
+            let recipient = LayoutActivation(pid: 100, epoch: 1)
+            let click = try sourceEvent(LayoutStroke(0), text: "", type: type)
+            let events = appended ? [try sourceEvent(LayoutStroke(14), text: "e", type: .keyUp)] : [click]
+            let operation = try require(queue.begin(events, recipient: recipient))
+            if appended {
+                check(queue.append(click, recipient: recipient, state: &state))
+                check(!state.mixedLayout)
+            }
+            let batch = try require(queue.finish(operation: operation, recipient: recipient))
+            check(LayoutEventDelivery.deliverRetained(batch.events, pid: recipient.pid, operation: operation,
+                currentOperation: { queue.operation }, isMainThread: { true }, secure: { false },
+                currentPID: { recipient.pid }, activationEpoch: recipient.epoch, currentActivationEpoch: { recipient.epoch }) { event, _ in
+                check(!state.replayedEvent(event, table: table, language: .english, literal: nil))
+            })
+            try converted(state, label: "retained click \(type), appended \(appended)")
+        }
+    }
+    var word = mixed().word
+    word.reset()
+    check(!word.mixedLayout)
+    var backspace = mixed()
+    check(!backspace.replayedKeyDown(51, flags: [], table: table, language: .english, literal: nil))
+    check(backspace.mixedLayout)
+    expectEqual(backspace.word.strokes, [LayoutStroke(14)])
+    backspace.keyDown(51, flags: [], table: table, language: .english)
+    check(backspace.mixedLayout)
+    check(backspace.word.strokes.isEmpty)
+    for boundary: UInt16 in [49, 36, 48] {
+        var state = mixed()
+        expectEqual(state.keyDown(boundary, flags: [], table: table, language: .english), [])
+        check(!state.mixedLayout)
+        check(state.learningInput(current: .english, table: table) == nil)
+    }
+    var manual = mixed()
+    manual.keyDown(49, flags: [], table: table, language: .english)
+    for language: LayoutLanguage in [.english, .russian] {
+        check(manual.learningInput(current: language, table: table) == nil)
+        let replacement = try require(manual.manualReplacement(current: language, table: table))
+        manual.manualCompleted(replacement, table: table)
+        check(!manual.mixedLayout)
+        check(manual.learningInput(current: language.other, table: table) == nil)
+    }
+    try converted(manual, label: "manual after mixed boundary")
+    var erased = mixed()
+    erased.keyDown(49, flags: [], table: table, language: .english)
+    erased.keyDown(51, flags: [], table: table, language: .english)
+    erased.keyDown(51, flags: [], table: table, language: .english)
+    try converted(erased, label: "erased mixed tail")
+    var corrected = mixed()
+    corrected.corrected([], from: .english, space: false)
+    check(!corrected.mixedLayout)
+    var manuallyReset = mixed()
+    let replacement = try require(manuallyReset.manualReplacement(current: .english, table: table))
+    manuallyReset.manualCompleted(replacement, table: table)
+    check(!manuallyReset.mixedLayout)
 }
 
 func layoutSourceChecks(table: LayoutTable) throws {
     try layoutLeadingPunctuationChecks()
+    try layoutMixedSourceChecks(table: table)
+    try layoutMixedResetChecks(table: table)
     let word = try require(table.strokes(for: "ВЩТУ", in: .russian))
     for cached: LayoutLanguage in [.english, .russian] {
         var typed = SourceTyping(cached)
@@ -233,7 +568,9 @@ private func layoutEmptyWordContextChecks(table: LayoutTable) throws {
     var switched = SourceTyping(.english)
     switched.key(try sourceEvent(letter, text: ""), table: table)
     _ = switched.source.observe(.russian)
-    try boundary(&switched, after: .layoutSwitch)
+    expectEqual(try switched.key(sourceEvent(LayoutStroke(49), text: " "), table: table), [])
+    expectEqual(switched.messages, ["boundary: skip mixed layout"])
+    expectEqual(switched.sourceMessages, ["run reset: layout switch via tis mid-word"])
     var function = SourceTyping(.english)
     function.key(try sourceEvent(letter, text: ""), table: table)
     function.key(try sourceEvent(LayoutStroke(63), text: "", type: .flagsChanged, modifiers: .maskSecondaryFn), table: table)
@@ -266,7 +603,7 @@ private func layoutEmptyWordContextChecks(table: LayoutTable) throws {
         typed.key(try sourceEvent(LayoutStroke(58), text: "", type: .flagsChanged), table: table)
         _ = typed.source.observe(.english)
         let category: LayoutUnknownLanguageDrops = count == 0 ? .none : count == 1 ? .one : count < 5 ? .few : .many
-        try boundary(&typed, after: .unknownLanguage, drops: category)
+        try boundary(&typed, after: .layoutSwitch, drops: category)
         typed.key(try sourceEvent(letter, text: ""), table: table)
         expectEqual(typed.diagnostics.boundary(typed.state.word).unknownLanguageDrops, .none)
         typed.key(try sourceEvent(LayoutStroke(36), text: ""), table: table)
@@ -484,6 +821,32 @@ private func layoutLeadingPunctuationChecks() throws {
                     }
                     check(visible == before + expected + " ", "automatic stream: \(sourceID) \(original)")
                 }
+            }
+        }
+        for original in [",ghbdtn", ",tp"] {
+            var typed = SourceTyping(.russian)
+            let keys = try require(table.strokes(for: original, in: .english))
+            for stroke in keys {
+                typed.key(try sourceEvent(stroke, text: table.string([stroke], in: .english)), table: table)
+                expectEqual(typed.language, .english)
+                check(!typed.state.mixedLayout)
+            }
+            let word = try require(typed.key(try sourceEvent(LayoutStroke(49), text: " "), table: table))
+            expectEqual(word, keys)
+            let candidate = try require(LayoutDecision.candidate(word, current: .english, table: table))
+            expectEqual(candidate.alternate, original == ",tp" ? "без" : "бпривет")
+            expectEqual(typed.messages, [])
+            expectEqual(typed.sourceMessages, ["run reset: layout switch via unicode between-words"])
+            if original == ",tp" {
+                check(candidate.shouldConvert { text, language in text == "без" && language == .russian })
+                let correction = LayoutCorrection(word: word, boundary: LayoutReplayStroke(LayoutStroke(49), text: " "), now: 0)
+                var visible = original
+                check(correction.perform(table: table, target: .russian, select: { true }, send: { item in
+                    if item.stroke.code == 51 { visible.removeLast() }
+                    else { visible += item.text ?? table.string([item.stroke], in: .russian) }
+                    return true
+                }))
+                expectEqual(visible, "без")
             }
         }
         for punctuation in [",", "."] {

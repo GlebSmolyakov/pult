@@ -26,6 +26,7 @@ public enum LayoutLogEvent: String, CaseIterable {
     case control = "run reset: control"
     case appSwitch = "run reset: app switch"
     case layoutSwitch = "run reset: layout switch"
+    case mixedLayout = "boundary: skip mixed layout"
     case secureReset = "run reset: secure"
     case limit = "run reset: limit"
     case appChanged = "cancelled: app changed"
@@ -127,6 +128,22 @@ public struct LayoutBoundaryDiagnostic {
     }
 }
 
+public enum LayoutSourceOrigin: String {
+    case tis
+    case unicode
+    case own
+    case tisRead = "tis-read"
+    case activationReplay = "activation-replay"
+}
+
+public struct LayoutSourceChangeDiagnostic {
+    public let origin: LayoutSourceOrigin
+    public let midWord: Bool
+    public var message: String {
+        "run reset: layout switch via \(origin.rawValue) \(midWord ? "mid-word" : "between-words")"
+    }
+}
+
 public struct LayoutDiagnostics {
     private static let queue = DispatchQueue(label: "Pult layout diagnostics", qos: .utility)
     private static let logger = Logger(subsystem: "local.pult", category: "layout")
@@ -138,9 +155,9 @@ public struct LayoutDiagnostics {
         if word.blocked { return .blockedWord }
         return word.strokes.isEmpty ? .emptyWord : .ineligible
     }
-    public func boundary(_ word: LayoutWordState) -> LayoutBoundaryDiagnostic {
+    public func boundary(_ word: LayoutWordState, mixed: Bool = false) -> LayoutBoundaryDiagnostic {
         let drops: LayoutUnknownLanguageDrops = unknownLanguageDrops == 0 ? .none : unknownLanguageDrops == 1 ? .one : unknownLanguageDrops < 5 ? .few : .many
-        return LayoutBoundaryDiagnostic(event: Self.ineligible(word), reason: emptyReason, unknownLanguageDrops: drops)
+        return LayoutBoundaryDiagnostic(event: mixed ? .mixedLayout : Self.ineligible(word), reason: emptyReason, unknownLanguageDrops: drops)
     }
     public mutating func reset(_ reason: LayoutEmptyWordReason) { emptyReason = reason }
     public mutating func droppedUnknownLanguage(keyDown: Bool) {
@@ -167,6 +184,9 @@ public struct LayoutDiagnostics {
         } else if word.strokes.isEmpty, !word.blocked, code != 51 { emptyReason = .unsupported }
     }
     public static func emitBoundary(_ diagnostic: LayoutBoundaryDiagnostic) {
+        logger.notice("\(diagnostic.message, privacy: .public)")
+    }
+    public static func emitSourceChange(_ diagnostic: LayoutSourceChangeDiagnostic) {
         logger.notice("\(diagnostic.message, privacy: .public)")
     }
     public static func emitLearning(_ event: LayoutLearningEvent) {
