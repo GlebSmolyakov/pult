@@ -26,6 +26,7 @@ public final class LayoutLearning {
         guard LayoutVocabulary.learnable(word) else { return false }
         var sign = false
         for scalar in word.unicodeScalars {
+            if (48...57).contains(scalar.value) { continue }
             if CharacterSet.letters.contains(scalar) {
                 if sign { return false }
             } else { sign = true }
@@ -56,7 +57,8 @@ public final class LayoutLearning {
             self.outcome = outcome
             return true
         }
-        guard table.isLetter(stroke), var outcome else { cancel(); return false }
+        guard table.isLetter(stroke) || table.isDigit(stroke), var outcome else { cancel(); return false }
+        if outcome.separated && table.isDigit(stroke) { return false }
         if outcome.separated { continued(); return false }
         if outcome.closed { cancel(); return false }
         outcome.word += table.string([stroke], in: outcome.language)

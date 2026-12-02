@@ -34,7 +34,7 @@ public struct LayoutTypingState {
             let first = strokes.count - word.strokes.count
             prefix = Array(strokes[prefixStart(before: first, table: table)..<first])
         }
-        return keyDown(stroke, letter: letter, text: table.isText(stroke), boundary: boundary, literal: letter ? nil : (literal ?? table.string([stroke], in: language))).map { $0.isEmpty ? [] : prefix + $0 }
+        return keyDown(stroke, letter: letter, neutral: table.isDigit(stroke), text: table.isText(stroke), boundary: boundary, literal: letter ? nil : (literal ?? table.string([stroke], in: language))).map { $0.isEmpty ? [] : prefix + $0 }
     }
     public func commandPrefix(_ code: UInt16, flags: CGEventFlags, table: LayoutTable, language: LayoutLanguage, auto: Bool, excluded: Bool, secure: Bool) -> [LayoutStroke]? {
         guard LayoutDecision.allowed(auto: auto, excluded: excluded, secure: secure), language == .russian, !overflowed,
@@ -51,7 +51,7 @@ public struct LayoutTypingState {
         return previous.code == 49 && next.code == 49 || previous.code == 27 && next.code == 27 && !previous.shift && !next.shift
     }
     public func maySubstitute(_ next: LayoutStroke) -> Bool { Self.maySubstitute(strokes.last, next) }
-    @discardableResult public mutating func keyDown(_ stroke: LayoutStroke, letter: Bool, text: Bool = true, boundary: Bool = false, literal: String? = nil) -> [LayoutStroke]? {
+    @discardableResult public mutating func keyDown(_ stroke: LayoutStroke, letter: Bool, neutral: Bool = false, text: Bool = true, boundary: Bool = false, literal: String? = nil) -> [LayoutStroke]? {
         lastKeyDown = stroke
         if maySubstitute(stroke) { reset(); return nil }
         if stroke.code == 51 {
@@ -72,7 +72,7 @@ public struct LayoutTypingState {
             return nil
         }
         append(stroke, literal: literal)
-        word.append(stroke, letter: letter)
+        word.append(stroke, letter: letter, neutral: neutral)
         return nil
     }
     private mutating func append(_ stroke: LayoutStroke, literal: String?) {
@@ -120,13 +120,18 @@ public struct LayoutTypingState {
             return LayoutReplacement(word: undo.strokes, target: undo.language, trailingSpace: undo.space)
         }
         let suffix = strokes[(strokes.lastIndex(where: { $0.code == 49 }).map { $0 + 1 } ?? 0)...]
+        let symbols = suffix.map { LayoutStroke($0.code, flags: $0.flags) }
+        if !symbols.isEmpty, suffix.allSatisfy({ table.string([$0], in: current) == (current == .russian ? "\"" : "@") }),
+           symbols.allSatisfy({ table.string([$0], in: .russian) == "\"" && table.string([$0], in: .english) == "@" }) {
+            return LayoutReplacement(word: symbols, target: current.other, trailingSpace: false, translatesQuotes: true)
+        }
         if suffix.contains(where: { table.isBoundary($0) }) && suffix.allSatisfy({ table.isBoundary($0) || $0.keepsQuote }) {
             return LayoutReplacement(word: Array(suffix), target: current.other, trailingSpace: false)
         }
         guard var last = strokes.lastIndex(where: { table.isLetter($0) }) else { return nil }
         var first = last
-        while first > 0 && (table.isLetter(strokes[first - 1]) || strokes[first - 1].keepsQuote) { first -= 1 }
-        while last + 1 < strokes.count && strokes[last + 1].keepsQuote { last += 1 }
+        while first > 0 && (table.isLetter(strokes[first - 1]) || table.isDigit(strokes[first - 1]) || strokes[first - 1].keepsQuote) { first -= 1 }
+        while last + 1 < strokes.count && (table.isDigit(strokes[last + 1]) || strokes[last + 1].keepsQuote) { last += 1 }
         first = prefixStart(before: first, table: table)
         let tail = ((last + 1)..<strokes.count).map { LayoutReplayStroke(strokes[$0], text: literals[$0] ?? table.string([strokes[$0]], in: current)) }
         return LayoutReplacement(word: Array(strokes[first...last]), target: current.other, trailingSpace: false, tail: tail)
@@ -149,8 +154,20 @@ public struct LayoutTypingState {
         guard LayoutVocabulary.learnable(word) else { return nil }
         return LearningInput(word: word, tokenLength: token.count, closed: replacement.trailingSpace || !replacement.tail.isEmpty, separated: replacement.trailingSpace || replacement.tail.contains { [49, 36, 48].contains($0.stroke.code) })
     }
-    public mutating func manualCompleted(_ replacement: LayoutReplacement, table: LayoutTable) {
-        updateLiterals(replacement.word, start: strokes.count - replacement.word.count - replacement.tail.count - (replacement.trailingSpace ? 1 : 0), target: replacement.target, table: table)
+    public mutating func manualCompleted(_ replacement: LayoutReplacement, table: LayoutTable, keepQuotes: Bool = true) {
+        let start = strokes.count - replacement.word.count - replacement.tail.count - (replacement.trailingSpace ? 1 : 0)
+        if replacement.translatesQuotes {
+            if start >= 0, start + replacement.word.count <= strokes.count,
+               strokes[start..<(start + replacement.word.count)].map({ LayoutStroke($0.code, flags: $0.flags) }) == replacement.word {
+                let restored = strokes[start..<(start + replacement.word.count)].map { stroke in
+                    stroke.preservingQuote(table: table, language: replacement.target, enabled: keepQuotes, literal: table.string([LayoutStroke(stroke.code, flags: stroke.flags)], in: replacement.target))
+                }
+                strokes.replaceSubrange(start..<(start + replacement.word.count), with: restored)
+                updateLiterals(restored, start: start, target: replacement.target, table: table)
+            }
+        } else {
+            updateLiterals(replacement.word, start: start, target: replacement.target, table: table)
+        }
         word.reset()
     }
 }

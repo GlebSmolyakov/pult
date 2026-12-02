@@ -9,6 +9,8 @@ func layoutChecks() throws {
     catch { check(false, "Нужны установленные RussianWin и ABC: \(error.localizedDescription)"); return }
     try layoutRunChecks(table: table)
     try layoutQuoteChecks(table: table)
+    try layoutTermChecks(table: table)
+    try layoutLetterChecks(table: table)
     try layoutCapsChecks(table: table)
     try layoutCorrectionChecks(table: table)
     try layoutSpaceChecks(table: table)
@@ -41,7 +43,7 @@ func layoutChecks() throws {
     check(!LayoutDecision.shouldConvert(address, current: .russian, table: table, known: { _, language in language == .english }), "never convert to address-like candidate")
     let word = try require(table.strokes(for: "ghbdtn", in: .english))
     check(!LayoutDecision.shouldConvert(word, current: .english, table: table, known: { _, _ in true }), "both known")
-    check(!LayoutDecision.shouldConvert(word, current: .english, table: table, known: { _, _ in false }), "neither known")
+    check(!LayoutDecision.shouldConvert(word, current: .english, table: table, known: { _, _ in false }), "neither known, insufficient letter evidence")
     check(table.isLetter(LayoutStroke(43)), "comma is Russian letter")
     check(table.isLetter(LayoutStroke(47)), "period is Russian letter")
     expectEqual(LayoutDecision.invertedCase("пРИВЕТ Hello 123!"), "Привет hELLO 123!")

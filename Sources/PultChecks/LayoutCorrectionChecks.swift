@@ -24,7 +24,7 @@ func layoutCorrectionChecks(table: LayoutTable) throws {
     check(!single.shouldConvert { _, _ in false })
     let preposition = try require(LayoutDecision.candidate(try require(table.strokes(for: "e", in: .english)), current: .english, table: table))
     check(preposition.alternate == "у" && preposition.shouldConvert { _, _ in false })
-    for text in ["abc123", "iPhone", "McDonald", "https://"] {
+    for text in ["iPhone", "McDonald", "https://"] {
         let strokes = try require(table.strokes(for: text, in: .english))
         check(LayoutDecision.candidate(strokes, current: .english, table: table) == nil)
     }

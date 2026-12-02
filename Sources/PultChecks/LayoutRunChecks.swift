@@ -405,7 +405,7 @@ func layoutRunChecks(table: LayoutTable) throws {
     try numbered.type("left a1bc12 ")
     numbered.option()
     numbered.advance()
-    expectEqual(numbered.text, "existing: left a1ис12 ")
+    expectEqual(numbered.text, "existing: left ф1ис12 ")
 
     for (typed, visible, expected): (String, String, String) in [
         ("a--", "a—", "a—"), ("a-- ", "a— ", "a— "),
@@ -445,7 +445,7 @@ func layoutRunChecks(table: LayoutTable) throws {
         expectEqual(fixture.state.word.strokes.map(\.code), keys)
         if trailingSpace {
             let word = try require(fixture.type(" "))
-            check(!LayoutDecision.shouldConvert(word, current: .english, table: table) { _, _ in false })
+            check(LayoutDecision.shouldConvert(word, current: .english, table: table) { _, _ in false })
         }
         var gesture = OptionGesture()
         check(!gesture.flags(.maskAlternate, keyCode: 58))

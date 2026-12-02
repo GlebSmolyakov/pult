@@ -18,7 +18,7 @@ func layoutQuoteChecks(table: LayoutTable) throws {
         (".вуьщ", "/demo", .russian), ("\"вуьщ! ", "\"demo! ", .russian),
         ("\"вуьщ!\"", "\"demo!\"", .russian), ("\"вуьщ!\" ", "\"demo!\" ", .russian),
         ("\"ltvj!\"", "\"демо!\"", .english), ("\"ltvj!\" ", "\"демо!\" ", .english),
-        ("вуьщ \"", "demo \"", .russian), ("ltvj \"", "демо \"", .english),
+        ("ltvj \"", "демо \"", .english),
         ("\"\"вуьщ\"\"", "\"\"demo\"\"", .russian), ("\"\"ltvj\"\"", "\"\"демо\"\"", .english),
         ("\".фкс", "\"/arc", .russian), ("\".вуьщ", "\"/demo", .russian),
         ("\"/arc", "\".фкс", .english), ("раньше \".фкс", "раньше \"/arc", .russian)
@@ -37,6 +37,101 @@ func layoutQuoteChecks(table: LayoutTable) throws {
             expectEqual(visible, expected)
         }
     }
+    for (original, converted, source): (String, String, LayoutLanguage) in [
+        ("\"", "@", .russian), ("@", "\"", .english),
+        ("\"\"", "@@", .russian), ("@@", "\"\"", .english),
+        ("вуьщ \"", "вуьщ @", .russian), ("demo @", "demo \"", .english)
+    ] {
+        for keepQuotes in [true, false] {
+            var state = try typed(original, language: source, keepQuotes: keepQuotes)
+            var language = source
+            var visible = original
+            for expected in [converted, original, converted, original] {
+                check(state.learningInput(current: language, table: table) == nil)
+                guard let replacement = state.manualReplacement(current: language, table: table) else {
+                    check(false, "Standalone quote or @ must have a manual replacement")
+                    break
+                }
+                expectEqual(replacement.target, language.other)
+                check(replacement.perform(table: table, select: { language = $0; return true }, send: { stroke in
+                    if stroke.code == 51 { visible.removeLast() }
+                    else { visible += table.string([stroke], in: language) }
+                    return true
+                }, sendText: { _, text in visible += text; return true }))
+                state.manualCompleted(replacement, table: table, keepQuotes: keepQuotes)
+                expectEqual(visible, expected)
+                expectEqual(language, expected == converted ? source.other : source)
+            }
+        }
+    }
+    for (text, source): (String, LayoutLanguage) in [("\"", .russian), ("\"\"", .russian), ("@", .english)] {
+        var state = try typed(text, language: source)
+        let word = try require(state.keyDown(49, flags: [], table: table, language: source))
+        for rule: LayoutRuleAction? in [nil, .keep, .convert] {
+            check(LayoutDecision.candidate(word, current: source, table: table, rule: rule) == nil)
+        }
+        check(state.learningInput(current: source, table: table) == nil)
+    }
+    for (initial, source, toggles): (String, LayoutLanguage, Int) in [
+        ("\"", .russian, 2), ("@", .english, 1), ("@", .english, 2)
+    ] {
+        for keepQuotes in [true, false] {
+            for automatic in [false, true] {
+                var state = try typed(initial, language: source, keepQuotes: keepQuotes)
+                var language = source
+                var visible = initial
+                func apply(_ replacement: LayoutReplacement) {
+                    check(replacement.perform(table: table, select: { language = $0; return true }, send: { stroke in
+                        if stroke.code == 51 { visible.removeLast() }
+                        else { visible += table.string([stroke], in: language) }
+                        return true
+                    }, sendText: { _, text in visible += text; return true }))
+                }
+                for _ in 0..<toggles {
+                    let replacement = try require(state.manualReplacement(current: language, table: table))
+                    apply(replacement)
+                    state.manualCompleted(replacement, table: table, keepQuotes: keepQuotes)
+                    expectEqual(state.strokes.last?.keepsQuote, keepQuotes && language == .russian)
+                }
+                let russian = language == .russian
+                let suffix = russian ? "вуьщ" : "demo"
+                for stroke in try require(table.strokes(for: suffix, in: language)) {
+                    state.keyDown(stroke.code, flags: stroke.flags, table: table, language: language, keepQuotes: keepQuotes)
+                }
+                visible += suffix
+                let expected = russian ? (keepQuotes ? "\"demo" : "@demo") : "\"вуьщ"
+                if automatic {
+                    let word = try require(state.keyDown(49, flags: [], table: table, language: language, keepQuotes: keepQuotes))
+                    let candidate = try require(LayoutDecision.candidate(word, current: language, table: table))
+                    check(candidate.shouldConvert { text, target in text == (russian ? "demo" : "вуьщ") && target == language.other })
+                    let plan = LayoutCorrection(word: word, boundary: LayoutReplayStroke(LayoutStroke(49), text: " "), now: 0)
+                    check(plan.perform(table: table, target: language.other, select: { language = language.other; return true }, send: { item in
+                        if item.stroke.code == 51 { visible.removeLast() }
+                        else { visible += item.text ?? table.string([item.stroke], in: language) }
+                        return true
+                    }))
+                    visible += " "
+                    expectEqual(visible, expected + " ")
+                } else {
+                    let replacement = try require(state.manualReplacement(current: language, table: table))
+                    apply(replacement)
+                    expectEqual(visible, expected)
+                }
+            }
+        }
+    }
+    for (original, expected, target): (String, String, LayoutLanguage) in [
+        ("\"", "@", .english), ("\"\"", "@@", .english),
+        ("@", "\"", .russian), ("@@", "\"\"", .russian),
+        ("\"вуьщ", "\"demo", .english), ("\"ltvj", "\"демо", .russian),
+        ("\".", "\"ю", .russian)
+    ] {
+        let converted = table.convertSelection(original)
+        expectEqual(converted.text, expected)
+        expectEqual(converted.target, target)
+    }
+    expectEqual(table.convertSelection("\"", keepQuotes: false).text, "Э")
+    expectEqual(table.convertSelection("\"", keepQuotes: false).target, .russian)
     for (original, word, tail, source): (String, String, String, LayoutLanguage) in [
         ("\"вуьщ!\"", "\"вуьщ", "!\"", .russian), ("\"вуьщ!\" ", "\"вуьщ", "!\" ", .russian),
         ("\"ltvj!\"", "\"ltvj", "!\"", .english), ("\"ltvj!\" ", "\"ltvj", "!\" ", .english)

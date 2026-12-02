@@ -94,7 +94,7 @@ public final class LayoutVocabulary {
         for action in LayoutRuleAction.allCases { storage.candidates.removeValue(forKey: Self.candidateFingerprint(word, action: action)) }
     }
     public static func valid(_ word: String) -> Bool {
-        !word.isEmpty && word.count <= 64 && word.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) || ",.;'[]`<>:\"{}~".unicodeScalars.contains($0) }
+        !word.isEmpty && word.count <= 64 && word.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) || (48...57).contains($0.value) || ",.;'[]`<>:\"{}~".unicodeScalars.contains($0) }
     }
     public static func learnable(_ word: String) -> Bool {
         valid(word) && word.count <= 30 && word.unicodeScalars.contains { CharacterSet.letters.contains($0) }

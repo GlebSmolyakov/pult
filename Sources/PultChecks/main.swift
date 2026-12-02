@@ -37,6 +37,10 @@ func makeStore() throws -> ClipStore {
 }
 
 MainActor.assumeIsolated {
+    if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--layout-letters-benchmark" {
+        do { try layoutLetterBenchmark(CommandLine.arguments[2]); exit(0) }
+        catch { print("layout benchmark: \(error)"); exit(1) }
+    }
     let tests: [(String, () throws -> Void)] = [
         ("review selection", reviewSelectionRegressions), ("review watcher", reviewWatcherRegressions), ("selection history capture", selectionHistoryCaptureChecks), ("review hotkeys", reviewHotkeyRegressions), ("review snippet save conflicts", reviewSnippetSaveConflicts),
         ("copyless secret merge", copyLessSecretMergeChecks), ("copyless future secrets", copyLessFutureSecretChecks), ("copyless unknown content", copyLessUnknownContentChecks),

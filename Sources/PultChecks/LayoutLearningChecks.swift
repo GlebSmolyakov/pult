@@ -548,7 +548,7 @@ private func layoutLearningReviewChecks() throws {
     let commandRule = LayoutDecision.rule(for: "ф", command: true, vocabulary: book)
     check(commandRule != .keep)
     expectEqual(table.string([dot], in: .english) + table.string([a], in: .english), "/a")
-    for token in ["7qzxvark9", "7qzxvark", "qzxvark9", String(repeating: "a", count: 31) + "7zq", String(repeating: ".", count: 31) + "zq"] {
+    for token in ["7qzx_vark9", "7qzx-vark", "qzx/vark9", String(repeating: "a", count: 31) + "7zq", String(repeating: ".", count: 31) + "zq"] {
         var state = LayoutTypingState()
         for stroke in try require(table.strokes(for: token, in: .english)) {
             state.keyDown(stroke.code, flags: stroke.flags, table: table, language: .english)

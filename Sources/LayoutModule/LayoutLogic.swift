@@ -82,6 +82,11 @@ public final class LayoutTable {
             string([stroke], in: language).unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0) }
         }
     }
+    public func isDigit(_ stroke: LayoutStroke) -> Bool {
+        guard !stroke.shift else { return false }
+        let text = string([stroke], in: .english)
+        return text.utf8.count == 1 && text.utf8.allSatisfy { (48...57).contains($0) } && string([stroke], in: .russian) == text
+    }
     public func isText(_ stroke: LayoutStroke) -> Bool {
         LayoutLanguage.allCases.allSatisfy {
             let text = string([stroke], in: $0)
@@ -103,6 +108,11 @@ public final class LayoutTable {
             let converted = string(strokes, in: language.other)
             return converted.isEmpty ? String(character) : converted
         }.joined()
+    }
+    public func convertSelection(_ text: String, keepQuotes: Bool = true) -> (text: String, target: LayoutLanguage) {
+        let quotesOnly = keepQuotes && !text.isEmpty && text.allSatisfy { $0 == "\"" }
+        let language: LayoutLanguage = quotesOnly || text.unicodeScalars.contains { (0x0400...0x04FF).contains($0.value) } ? .russian : .english
+        return (convert(text, from: language, keepQuotes: keepQuotes && !quotesOnly), language.other)
     }
     func language(for event: CGEvent) -> LayoutLanguage? {
         guard event.type == .keyDown, !LayoutModule.isOwnEvent(event),
@@ -219,17 +229,18 @@ public enum LayoutDecision {
         guard !word.isEmpty, word.count <= 64, strokes.count < 512 else { return nil }
         let original = table.string(word, in: current)
         let alternate = table.string(word, in: current.other)
+        guard word.contains(where: { table.isLetter($0) }) else { return nil }
         if rule == .convert {
             guard LayoutVocabulary.valid(original), LayoutVocabulary.valid(alternate) else { return nil }
         } else {
-            guard eligible(original, allowMixedCase: rule != nil), eligible(alternate, allowMixedCase: rule != nil), alternate.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) }) else { return nil }
+            guard eligible(original, allowMixedCase: rule != nil), eligible(alternate, allowMixedCase: rule != nil), alternate.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || (48...57).contains($0.value) }) else { return nil }
         }
         return LayoutCandidate(original: original.lowercased(), alternate: alternate.lowercased(), language: current)
     }
     private static func eligible(_ word: String, allowMixedCase: Bool = false) -> Bool {
         if word.count == 1 { return word.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) } }
         guard word.count >= 2 else { return false }
-        guard word.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || ",.;'[]`<>:\"{}~".unicodeScalars.contains($0) }) else { return false }
+        guard word.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || (48...57).contains($0.value) || ",.;'[]`<>:\"{}~".unicodeScalars.contains($0) }) else { return false }
         let chars = Array(word)
         if !allowMixedCase && chars.count > 1 && chars.dropFirst().contains(where: { $0.isUppercase }) && word != word.uppercased() { return false }
         return true
@@ -244,10 +255,10 @@ public struct LayoutWordState {
     public private(set) var blocked = false
     public private(set) var undo: (strokes: [LayoutStroke], language: LayoutLanguage, space: Bool)?
     public init() {}
-    public mutating func append(_ stroke: LayoutStroke, letter: Bool) {
+    public mutating func append(_ stroke: LayoutStroke, letter: Bool, neutral: Bool = false) {
         undo = nil
         guard !blocked else { return }
-        guard letter, strokes.count < 64 else { strokes.removeAll(); blocked = true; return }
+        guard letter || neutral, strokes.count < 64 else { strokes.removeAll(); blocked = true; return }
         strokes.append(stroke)
     }
     public mutating func backspace() { undo = nil; if !strokes.isEmpty { strokes.removeLast() } }
@@ -290,8 +301,10 @@ public struct LayoutReplacement {
     public let target: LayoutLanguage
     public let trailingSpace: Bool
     public let tail: [LayoutReplayStroke]
-    public init(word: [LayoutStroke], target: LayoutLanguage, trailingSpace: Bool, tail: [LayoutReplayStroke] = []) {
+    let translatesQuotes: Bool
+    public init(word: [LayoutStroke], target: LayoutLanguage, trailingSpace: Bool, tail: [LayoutReplayStroke] = [], translatesQuotes: Bool = false) {
         self.word = word; self.target = target; self.trailingSpace = trailingSpace; self.tail = tail
+        self.translatesQuotes = translatesQuotes
     }
     @discardableResult public func perform(table: LayoutTable, select: (LayoutLanguage) -> Bool, send: (LayoutStroke) -> Bool, sendText: (LayoutStroke, String) -> Bool = { _, _ in false }) -> Bool {
         guard !word.isEmpty, word.count + tail.count <= 512, select(target) else { return false }

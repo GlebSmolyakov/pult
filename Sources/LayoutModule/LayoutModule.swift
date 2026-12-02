@@ -397,7 +397,7 @@ public final class LayoutModule {
         lock.unlock()
         var answers: [LayoutLanguage: Bool] = [:]
         let rule = LayoutDecision.rule(for: job.candidate.original, command: job.command, vocabulary: settings.layoutVocabulary)
-        let should = rule != .keep && (job.command || job.candidate.shouldConvert(rule: rule, vocabulary: settings.layoutVocabulary) { [self] text, language in
+        let reason: LayoutCandidate.ConversionReason? = job.command ? (rule == .keep ? nil : .knownWord) : job.candidate.conversionReason(rule: rule, vocabulary: settings.layoutVocabulary) { [self] text, language in
             let known = dictionaryCache.known(text, language: language) {
                 guard let dictionary = dictionaries[language] else { return false }
                 return NSSpellChecker.shared.checkSpelling(of: text, startingAt: 0, language: dictionary, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
@@ -405,11 +405,10 @@ public final class LayoutModule {
             answers[language] = known
             return known
         }
-        )
         lock.lock(); defer { lock.unlock() }
         guard let active = correction, active.id == id else { LayoutDiagnostics.emit(.correctionFailedStale); return }
         if let reason = correctionCancellation() { cancelPending(reason: reason); return }
-        if !should {
+        if reason == nil {
             if answers[active.candidate.language] == true { LayoutDiagnostics.emit(.dictionaryOriginalWord) }
             else if answers[active.candidate.language.other] == false { LayoutDiagnostics.emit(.dictionaryAlternateUnknown) }
             else { LayoutDiagnostics.emit(.dictionaryNo) }
@@ -417,7 +416,7 @@ public final class LayoutModule {
             if pending { finishPending() }
             return
         }
-        LayoutDiagnostics.emit(.convert)
+        LayoutDiagnostics.emit(reason == .letters ? .convertByLetters : .convert)
         if !pending { eventQueue.begin(target: target) }
         let operation = self.operation
         correction?.applying = true
@@ -482,7 +481,10 @@ public final class LayoutModule {
         return replaced ? nil : (failure ?? .stale)
     }
     private func known(_ text: String, language: LayoutLanguage) -> Bool {
-        dictionaryCache.known(text, language: language) {
+        if text.utf8.contains(where: { (48...57).contains($0) }) {
+            return LayoutTerms.contains(text, language: language) || settings.layoutVocabulary.action(for: text) != nil
+        }
+        return dictionaryCache.known(text, language: language) {
             if text.count == 1 { return LayoutCandidate.singleLetterWords[language]?.contains(text) ?? false }
             guard let dictionary = dictionaries[language] else { return true }
             return NSSpellChecker.shared.checkSpelling(of: text, startingAt: 0, language: dictionary, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
@@ -493,6 +495,7 @@ public final class LayoutModule {
         guard let table else { learning.cancel(); LayoutDiagnostics.emitOutcome(.toggleFailedLayout, counts: LayoutReplayCounts(), bundleID: bundleID); return }
         guard let replacement = state.manualReplacement(current: language, table: table) else { learning.cancel(); LayoutDiagnostics.emit(.selection); beginSelection(changeCase: false); return }
         let learningInput = state.learningInput(current: language, table: table)
+        let keepQuotes = keepQuotes
         let excluded = excludedIDs.contains(bundleID ?? "")
         LayoutDiagnostics.emit(state.word.undo == nil ? .toggle : .undo)
         armWatchdog()
@@ -526,7 +529,7 @@ public final class LayoutModule {
                         self?.known(word.lowercased(), language: language) ?? true
                     }
                 } else { self.learning.cancel() }
-                self.state.manualCompleted(replacement, table: table)
+                self.state.manualCompleted(replacement, table: table, keepQuotes: keepQuotes)
             } else { self.learning.cancel(); self.state.reset() }
             self.finishPending(retyping: failure == nil ? replacement.target : nil, source: language)
         }
@@ -592,9 +595,9 @@ public final class LayoutModule {
                 return self.send(code, flags: .maskCommand, pid: pid)
             }, transform: { text in
                 if changeCase { return LayoutDecision.invertedCase(text) }
-                let language: LayoutLanguage = text.unicodeScalars.contains { (0x0400...0x04FF).contains($0.value) } ? .russian : .english
-                outputLanguage = language.other
-                return table.convert(text, from: language, keepQuotes: keepQuotes)
+                let converted = table.convertSelection(text, keepQuotes: keepQuotes)
+                outputLanguage = converted.target
+                return converted.text
             }, pasted: { [weak self] in
                 guard let self, let outputLanguage else { return }
                 self.lock.lock(); defer { self.lock.unlock() }

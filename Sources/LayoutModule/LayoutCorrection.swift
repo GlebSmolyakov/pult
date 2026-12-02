@@ -3,21 +3,30 @@ import CoreGraphics
 import PultCore
 
 public struct LayoutCandidate {
+    public enum ConversionReason { case knownWord, letters }
     public let original: String
     public let alternate: String
     public let language: LayoutLanguage
     public static let singleLetterWords: [LayoutLanguage: Set<String>] = [.russian: ["а", "в", "и", "к", "о", "с", "у", "я"], .english: ["a", "i"]]
     public func shouldConvert(rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, known: (String, LayoutLanguage) -> Bool) -> Bool {
-        if let rule { return rule == .convert }
+        conversionReason(rule: rule, vocabulary: vocabulary, known: known) != nil
+    }
+    public func conversionReason(rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, known: (String, LayoutLanguage) -> Bool) -> ConversionReason? {
+        if let rule = rule ?? vocabulary?.action(for: original) { return rule == .convert ? .knownWord : nil }
+        let digits = (original + alternate).utf8.contains { (48...57).contains($0) }
         func isKnown(_ text: String, _ language: LayoutLanguage) -> Bool {
-            if vocabulary?.action(for: text) == .keep { return true }
+            if vocabulary?.action(for: text) == .keep || LayoutTerms.contains(text, language: language) { return true }
+            if digits { return false }
             if original.count == 1, alternate.count == 1 {
                 return Self.singleLetterWords[language]?.contains(text) ?? false
             }
             return known(text, language)
         }
         let originalKnown = original.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) && isKnown(original, language)
-        return !originalKnown && isKnown(alternate, language.other)
+        guard !originalKnown else { return nil }
+        if isKnown(alternate, language.other) { return .knownWord }
+        guard !digits, vocabulary?.action(for: alternate) == nil else { return nil }
+        return LayoutLetters.shouldConvert(original: original, alternate: alternate, language: language) ? .letters : nil
     }
 }
 
