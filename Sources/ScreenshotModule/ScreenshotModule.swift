@@ -24,18 +24,25 @@ import os
     private let logger = Logger(subsystem: "local.pult", category: "screenshot")
     private var activatingOverlay = false
     private var saving = false
+    private var exportToken = ""
     private lazy var session: ShotSession = {
-        let session = ShotSession(prepare: { [weak self] in
+        let session = ShotSession(prepareWork: { [weak self] in
             guard let editor = self?.activeEditor else { throw ShotError.image }
             editor.commitText()
-            return try ShotRenderer.png(ShotRenderer.result(editor.source, state: editor.state, size: editor.bounds.size, scale: editor.scale))
-        }, copy: { data, transient in
+            let source = editor.source, state = editor.state, size = editor.bounds.size, scale = editor.scale
+            return { try ShotRenderer.png(ShotRenderer.result(source, state: state, size: size, scale: scale)) }
+        }, revision: { [weak self] in self?.activeEditor?.exportRevision }, copy: { [weak self] data, transient in
+            guard let self else { return false }
             let pasteboard = NSPasteboard.general
+            let item = ShotRenderer.pasteboardItem(png: data, transient: transient)
+            self.exportToken = UUID().uuidString
+            guard item.setString(self.exportToken, forType: NSPasteboard.PasteboardType("local.pult.screenshot-export")) else { return false }
             pasteboard.clearContents()
-            let copied = pasteboard.writeObjects([ShotRenderer.pasteboardItem(png: data, transient: transient)])
-            return copied
-        }, changeCount: { NSPasteboard.general.changeCount }, contains: { NSPasteboard.general.data(forType: .png) == $0 }, captureHistory: { [weak self] png, count in
-            ClipboardHistoryHook.shared.captureScreenshot(sourceBundleID: self?.previousApplication?.bundleIdentifier, changeCount: count, png: png)
+            return pasteboard.writeObjects([item])
+        }, changeCount: { NSPasteboard.general.changeCount }, contains: { [weak self] _ in
+            NSPasteboard.general.string(forType: NSPasteboard.PasteboardType("local.pult.screenshot-export")) == self?.exportToken
+        }, captureAcceptedHistory: { [weak self] png, count, operation in
+            ClipboardHistoryHook.shared.captureScreenshot(sourceBundleID: self?.previousApplication?.bundleIdentifier, changeCount: count, png: png, owned: true, operation: operation)
         })
         session.onReactivate = { [weak self] id in
             guard let self else { return }
@@ -63,6 +70,9 @@ import os
             self.log("finish: " + reason.rawValue); self.log("closed")
         }
         session.onFinish = { [weak self] reason in self?.log("finish: " + reason.rawValue) }
+        session.onFinishing = { [weak self] finishing in
+            self?.windows.forEach { ($0.contentView as? ShotEditorView)?.exporting = finishing }
+        }
         session.onHide = { [weak self] in self?.windows.forEach { $0.orderOut(nil) } }
         session.onClose = { [weak self] restore in
             guard let self else { return }
@@ -87,6 +97,7 @@ import os
     }
     public init(settings: PultSettings = .shared, hotkeys: HotkeyCenter = .shared) { self.settings = settings; self.hotkeys = hotkeys }
     public func start() {
+        MainStallWatchdog.shared.start()
         refreshHotkey()
         resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.willResignActiveNotification, object: NSApp, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -165,10 +176,13 @@ import os
         let wasOpen = session.isOpen || session.captureID != nil
         if wasOpen { log("finish: stopped") }
         settingsObserver = nil; recordingObserver = nil
-        windows.forEach { $0.orderOut(nil); $0.close() }; windows.removeAll(); activeEditor = nil; displayIDs.removeAll()
+        let preservingExport = session.isFinishingExport
         session.discard()
-        if wasOpen { log("closed") }
-        previousApplication = nil
+        if !preservingExport {
+            windows.forEach { $0.orderOut(nil); $0.close() }; windows.removeAll(); activeEditor = nil; displayIDs.removeAll()
+            if wasOpen { log("closed") }
+            previousApplication = nil
+        }
         toastDismiss?.cancel(); toast?.orderOut(nil); toast = nil
     }
     public func retryHotkey() { if !registered { refreshHotkey() } }
@@ -199,6 +213,7 @@ import os
             showMessage(captureFailure ?? "Не удалось сделать снимок"); onStatusChange?(); return
         }
         capturing = true; captureFailure = nil
+        MainStallWatchdog.shared.record(.screenshot)
         let captureID = session.startCapture()
         log("capture start")
         Task { @MainActor [weak self] in
@@ -313,22 +328,26 @@ import os
     private func finish(reason: ShotFinishReason) {
         guard !saving else { return }
         activeEditor?.errorMessage = nil
-        guard let attempt = session.finish(reason: reason), reason == .save else { return }
-        guard let data = attempt.data else {
-            reportCopyFailure(attempt.message(file: .failure(ShotError.image)) ?? ShotExportAttempt.copyError)
-            return
-        }
-        saving = true
         let editor = activeEditor
-        Task { @MainActor [weak self, weak editor] in
-            let result = await Task.detached(priority: .userInitiated) { () -> Result<URL, Error> in
-                Result { try ShotFiles.save(data) }
-            }.value
-            guard let self else { return }
-            self.saving = false
-            let message = attempt.message(file: result) ?? ShotExportAttempt.copyError
-            if !attempt.copied, self.activeEditor === editor { self.reportCopyFailure(message) }
-            else { self.showMessage(message) }
+        _ = session.finish(reason: reason) { [weak self, weak editor] attempt in
+            guard let self, reason == .save else { return }
+            guard let data = attempt.data else {
+                let message = attempt.message(file: .failure(ShotError.image)) ?? ShotExportAttempt.copyError
+                if attempt.clipboardChanged { self.showMessage(message) }
+                else { self.reportCopyFailure(message) }
+                return
+            }
+            self.saving = true
+            Task { @MainActor [weak self, weak editor] in
+                let result = await Task.detached(priority: .userInitiated) { () -> Result<URL, Error> in
+                    Result { try ShotFiles.save(data) }
+                }.value
+                guard let self else { return }
+                self.saving = false
+                let message = attempt.message(file: result) ?? ShotExportAttempt.copyError
+                if !attempt.copied, let editor, self.activeEditor === editor { self.reportCopyFailure(message) }
+                else { self.showMessage(message) }
+            }
         }
     }
     private func reportCopyFailure(_ message: String) {

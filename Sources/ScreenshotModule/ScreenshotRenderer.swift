@@ -52,7 +52,7 @@ public enum ShotRenderer {
         }
         return regions.isEmpty ? image : try pixelated(image, regions: regions, blockSize: Int(18 * scale))
     }
-    @MainActor public static func result(_ image: CGImage, state: ShotState, size: CGSize, scale: CGFloat) throws -> CGImage {
+    public static func result(_ image: CGImage, state: ShotState, size: CGSize, scale: CGFloat) throws -> CGImage {
         let rect = ShotGeometry.pixels(state.selection, bounds: CGRect(origin: .zero, size: size), scale: scale)
         guard rect.width >= 1, rect.height >= 1,
               let context = CGContext(data: nil, width: Int(rect.width), height: Int(rect.height), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw ShotError.image }
@@ -77,7 +77,7 @@ public enum ShotRenderer {
         if transient { item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType")) }
         return item
     }
-    @MainActor public static func drawAnnotations(_ annotations: [ShotAnnotation]) {
+    public static func drawAnnotations(_ annotations: [ShotAnnotation]) {
         for a in annotations {
             guard let start = a.points.first else { continue }
             NSGraphicsContext.saveGraphicsState()
@@ -104,7 +104,9 @@ public enum ShotRenderer {
                 path.stroke()
             case .text:
                 let shadow = NSShadow()
-                let ink: NSColor = ShotToolbarStyle.luminance(a.color) < 0.1 ? .white : .black
+                let rgb = a.color.usingColorSpace(.sRGB) ?? .black
+                let luminance = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+                let ink: NSColor = luminance[0] * 0.2126 + luminance[1] * 0.7152 + luminance[2] * 0.0722 < 0.1 ? .white : .black
                 shadow.shadowBlurRadius = 3; shadow.shadowOffset = CGSize(width: 0, height: -1); shadow.shadowColor = ink.withAlphaComponent(0.45)
                 let font = NSFont.systemFont(ofSize: 17 + a.width * 2, weight: .medium)
                 (a.text as NSString).draw(at: start, withAttributes: [.font: font, .foregroundColor: a.color, .shadow: shadow])

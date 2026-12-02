@@ -50,6 +50,7 @@ private struct PasteRequest: Sendable {
     }
 
     public func start(onReady: (() -> Void)? = nil) {
+        MainStallWatchdog.shared.start()
         guard settingsObserver == nil else { return }
         model.reloadSnippets(completion: onReady)
         recordingObserver = NotificationCenter.default.addObserver(forName: .pultHotkeyRecordingChanged, object: nil, queue: .main) { [weak self] notification in
@@ -82,6 +83,7 @@ private struct PasteRequest: Sendable {
     }
 
     public func showHistory() {
+        MainStallWatchdog.shared.record(.history)
         let target = NSWorkspace.shared.frontmostApplication
         targetPID = target?.processIdentifier
         if panel == nil {
@@ -168,6 +170,7 @@ private struct PasteRequest: Sendable {
     }
 
     @discardableResult private func write(_ representations: [[Representation]], request: PasteRequest, copyOnly: Bool = false) -> Bool {
+        MainStallWatchdog.shared.record(copyOnly ? .copy : .paste)
         guard !cancelExpired(request) else { return false }
         let pasteboardItems = representations.map { reps in
             let item = NSPasteboardItem()

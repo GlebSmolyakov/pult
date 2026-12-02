@@ -78,7 +78,7 @@ import PultCore
     session.begin(); session.selected()
     let editor = ShotEditorView(image: image, size: CGSize(width: 720, height: 300), scale: 1, state: ShotState(selection: CGRect(x: 50, y: 150, width: 620, height: 100)))
     editor.onFinish = { _ = session.finish(reason: $0) }
-    let toolbar = try require(editor.subviews.first)
+    let toolbar = try require(editor.subviews.first { $0 is NSVisualEffectView })
     let buttons = toolbar.subviews.compactMap { $0 as? NSButton }
     let gear = try require(buttons.first { $0.toolTip == "Настройки" })
     check(gear.image != nil)

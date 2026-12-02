@@ -372,7 +372,7 @@ func reviewSelectionRegressions() {
             guard board.writes == 0 else { return }
             let savedTexts = try? store.list().map(\.text)
             check(savedTexts == (recordsExpected ? [original] : []), "current clipboard processed before marker for \(mode)")
-            check(model.records.map(\.text) == (recordsExpected ? [original] : []), "history model is updated synchronously for \(mode)")
+            check(model.records.map(\.text) == (recordsExpected ? [original] : []), "history model is updated before selection for \(mode)")
             if ["initial", "processed", "processed secret", "resumed", "allowed source", "expired secret"].contains(mode) {
                 check(board.reads == readsBeforeHook, "hook never rereads initial or already processed changeCount for \(mode)")
             }
@@ -390,6 +390,8 @@ func reviewSelectionRegressions() {
             }
             return true
         }, transform: { $0.uppercased() }, pasted: {}, completion: { completed += 1 })
+        while !jobs.isEmpty { jobs.removeFirst()() }
+        while !deliveries.isEmpty { deliveries.removeFirst()() }
         clock.advance(to: clock.time + 3)
         if mode == "quiet active" { quiet.end() }
         while !jobs.isEmpty { jobs.removeFirst()() }

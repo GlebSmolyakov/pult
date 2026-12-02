@@ -160,7 +160,7 @@ import ScreenshotModule
         let previousCopies = copies
         switch action {
         case .done:
-            let toolbar = try require(editor.subviews.first)
+            let toolbar = try require(editor.subviews.first { $0 is NSVisualEffectView })
             let button = try require(toolbar.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Скопировать ⌃C" })
             button.performClick(nil)
         case .outside:

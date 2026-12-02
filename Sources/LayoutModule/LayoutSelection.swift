@@ -75,7 +75,11 @@ public final class LayoutSelection {
     public func run(valid: @escaping () -> Bool, send: @escaping (UInt16) -> Bool, transform: @escaping (String) -> String, pasted: @escaping () -> Void, completion: @escaping () -> Void) {
         guard valid() else { report(.selectionContext); completion(); return }
         let initial = board.count
-        historyHook.captureCurrent()
+        historyHook.captureCurrent { [self] in
+            continueRun(initial: initial, valid: valid, send: send, transform: transform, pasted: pasted, completion: completion)
+        }
+    }
+    private func continueRun(initial: Int, valid: @escaping () -> Bool, send: @escaping (UInt16) -> Bool, transform: @escaping (String) -> String, pasted: @escaping () -> Void, completion: @escaping () -> Void) {
         guard valid() else { report(.selectionContext); completion(); return }
         guard board.count == initial else { report(.selectionClipboard); completion(); return }
         guard quiet.begin() else { report(.selectionUnavailable); completion(); return }

@@ -4,13 +4,21 @@ public final class ClipboardHistoryHook: @unchecked Sendable {
     public static let shared = ClipboardHistoryHook()
     private let lock = NSLock()
     private var registration: UUID?
-    private var handler: (() -> Void)?
+    private var handler: ((@escaping () -> Void) -> Void)?
     private var screenshotRegistration: UUID?
-    private var screenshotHandler: ((String?, Int, Data) -> Bool)?
+    private var screenshotHandler: ((String?, Int, Data, Bool, UUID?) -> Bool)?
 
     public init() {}
 
     public func register(_ handler: @escaping () -> Void) -> UUID {
+        lock.lock(); defer { lock.unlock() }
+        let id = UUID()
+        registration = id
+        self.handler = { done in handler(); done() }
+        return id
+    }
+
+    public func registerCapture(_ handler: @escaping (@escaping () -> Void) -> Void) -> UUID {
         lock.lock(); defer { lock.unlock() }
         let id = UUID()
         registration = id
@@ -33,21 +41,33 @@ public final class ClipboardHistoryHook: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         let id = UUID()
         screenshotRegistration = id
+        screenshotHandler = { source, count, png, _, _ in handler(source, count, png) }
+        return id
+    }
+
+    public func registerOwnedScreenshot(_ handler: @escaping (String?, Int, Data, Bool, UUID?) -> Bool) -> UUID {
+        lock.lock(); defer { lock.unlock() }
+        let id = UUID()
+        screenshotRegistration = id
         screenshotHandler = handler
         return id
     }
 
-    public func captureScreenshot(sourceBundleID: String?, changeCount: Int, png: Data) -> Bool {
+    public func registerOwnedScreenshot(_ handler: @escaping (String?, Int, Data, Bool) -> Bool) -> UUID {
+        registerOwnedScreenshot { source, count, png, owned, _ in handler(source, count, png, owned) }
+    }
+
+    public func captureScreenshot(sourceBundleID: String?, changeCount: Int, png: Data, owned: Bool = false, operation: UUID? = nil) -> Bool {
         lock.lock()
         let handler = screenshotHandler
         lock.unlock()
-        return handler?(sourceBundleID, changeCount, png) ?? false
+        return handler?(sourceBundleID, changeCount, png, owned, operation) ?? false
     }
 
-    public func captureCurrent() {
+    public func captureCurrent(completion: @escaping () -> Void = {}) {
         lock.lock()
         let handler = handler
         lock.unlock()
-        handler?()
+        if let handler { handler(completion) } else { completion() }
     }
 }

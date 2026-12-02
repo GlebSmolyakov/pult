@@ -13,6 +13,12 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
     }
 }
 
+@MainActor private final class ShotOverlayView: NSView {
+    weak var editor: ShotEditorView?
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) { editor?.draw(dirtyRect) }
+}
+
 @MainActor public final class ShotEditorView: NSView, NSTextFieldDelegate {
     public let source: CGImage
     public let scale: CGFloat
@@ -35,9 +41,21 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
     private var draft: ShotAnnotation?
     private var previewSelection: CGRect?
     private var renderedBase: CGImage?
+    private let overlay = ShotOverlayView()
+    private let sanitizedLayer = CALayer()
+    private let renderQueue = DispatchQueue(label: "local.pult.screenshot.preview", qos: .userInitiated)
+    public private(set) var exportRevision = UUID()
+    private var renderID = UUID()
+    private var renderWork: DispatchWorkItem?
     private var textField: NSTextField?
     private var textOrigin: CGPoint = .zero
     private let toolbar = NSVisualEffectView()
+    public var exporting = false {
+        didSet {
+            toolbar.subviews.compactMap { $0 as? NSControl }.forEach { $0.isEnabled = !exporting }
+            if !exporting { updateButtons() }
+        }
+    }
     private var toolButtons: [NSButton] = []
     private var colorButtons: [NSButton] = []
     private var undoButton: NSButton!
@@ -55,22 +73,39 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
     public init(image: CGImage, size: CGSize, scale: CGFloat, state: ShotState = ShotState(), dimLevel: Double = 0.7) {
         source = image; self.scale = scale; self.dimLevel = dimLevel; history = ShotHistory(state)
         super.init(frame: CGRect(origin: .zero, size: size))
+        wantsLayer = true
+        layer?.contents = source
+        layer?.contentsGravity = .resize
+        layer?.addSublayer(sanitizedLayer)
+        overlay.editor = self
+        overlay.frame = bounds
+        overlay.autoresizingMask = [.width, .height]
+        addSubview(overlay)
         buildToolbar()
         refresh()
     }
     required init?(coder: NSCoder) { fatalError() }
     public override var acceptsFirstResponder: Bool { true }
     public override func resetCursorRects() { addCursorRect(bounds, cursor: isEditing ? .arrow : .crosshair) }
+    public override var wantsUpdateLayer: Bool { true }
+    public override func updateLayer() {
+        layer?.contents = source
+        sanitizedLayer.frame = state.selection
+        sanitizedLayer.contents = renderedBase
+        overlay.needsDisplay = true
+    }
     public override func draw(_ dirtyRect: NSRect) {
-        NSImage(cgImage: source, size: bounds.size).draw(in: bounds)
         let r = state.selection
-        if let renderedBase, !r.isEmpty { NSImage(cgImage: renderedBase, size: r.size).draw(in: r) }
         NSGraphicsContext.saveGraphicsState()
         let dim = NSBezierPath(rect: bounds)
         if !r.isEmpty { dim.appendRect(r); dim.windingRule = .evenOdd }
         if savedMessage == nil { NSColor.black.withAlphaComponent(PultSettings.boundedScreenshotDimLevel(dimLevel)).setFill(); dim.fill() }
         if !r.isEmpty {
             NSBezierPath(rect: r).addClip()
+            if renderedBase == nil {
+                NSColor.black.setFill()
+                for annotation in state.annotations where annotation.tool == .blur { NSBezierPath(rect: annotation.rect).fill() }
+            }
             ShotRenderer.drawAnnotations(state.annotations)
         }
         NSGraphicsContext.restoreGraphicsState()
@@ -160,6 +195,10 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
         _ = button("Настройки", symbol: "gearshape", action: #selector(settingsAction), frame: CGRect(x: 438, y: 56, width: 32, height: 32))
     }
     private func updateButtons() {
+        guard !exporting else {
+            toolbar.subviews.compactMap { $0 as? NSControl }.forEach { $0.isEnabled = false }
+            return
+        }
         for b in toolButtons { b.state = b.tag == tool.rawValue ? .on : .off; b.needsDisplay = true }
         for b in colorButtons { b.isEnabled = tool.usesColor; b.state = tool.usesColor && colors[b.tag] == color ? .on : .off; b.needsDisplay = true }
         widthControl.isEnabled = tool.usesWidth
@@ -180,7 +219,23 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
         toolbar.isHidden = !isEditing || savedMessage != nil
     }
     private func refresh() {
-        renderedBase = try? ShotRenderer.sanitized(source, state: state, size: bounds.size, scale: scale)
+        exportRevision = UUID()
+        renderWork?.cancel()
+        let id = UUID(); renderID = id
+        let source = source, state = state, size = bounds.size, scale = scale
+        renderedBase = nil
+        if !state.selection.isEmpty, state.annotations.contains(where: { $0.tool == .blur }) {
+            let work = DispatchWorkItem { [weak self] in
+                let image = try? autoreleasepool { try ShotRenderer.sanitized(source, state: state, size: size, scale: scale) }
+                DispatchQueue.main.async {
+                    guard let self, self.renderID == id else { return }
+                    self.renderedBase = image
+                    self.needsDisplay = true
+                }
+            }
+            renderWork = work
+            renderQueue.async(execute: work)
+        }
         updateButtons(); positionToolbar(); needsDisplay = true
         window?.invalidateCursorRects(for: self)
     }
@@ -199,6 +254,7 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
     public func finish(save: Bool) { finish(reason: save ? .save : .done) }
     private func finish(reason: ShotFinishReason) { commitText(); onFinish?(reason) }
     func handleKey(_ event: NSEvent) -> Bool {
+        guard !exporting else { return true }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if event.keyCode == 8, flags == .control || flags == .command {
             if isEditing || otherScreenEditing { finish(save: false) }
@@ -217,6 +273,7 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
     public override func keyDown(with event: NSEvent) { if !handleKey(event) { super.keyDown(with: event) } }
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     public override func mouseDown(with event: NSEvent) {
+        guard !exporting else { return }
         shotEditorLog.notice("mouse down")
         guard savedMessage == nil else { return }
         if otherScreenEditing { finish(reason: .outside); return }
@@ -242,6 +299,7 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
         draft = ShotAnnotation(tool: tool, points: [p], color: color, width: strokeWidth)
     }
     public override func mouseDragged(with event: NSEvent) {
+        guard !exporting else { return }
         guard let start = dragStart else { return }
         let raw = convert(event.locationInWindow, from: nil)
         let p = CGPoint(x: min(bounds.maxX, max(0, raw.x)), y: min(bounds.maxY, max(0, raw.y)))
@@ -258,12 +316,17 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
         refresh()
     }
     public override func mouseUp(with event: NSEvent) {
+        guard !exporting else { return }
         shotEditorLog.notice("mouse up\(self.dragStart == nil ? " without drag" : "", privacy: .public)")
         guard dragStart != nil else { return }
-        defer { dragStart = nil; activeHandle = nil; draft = nil; previewSelection = nil; refresh() }
+        var notifySelection = false
+        defer {
+            dragStart = nil; activeHandle = nil; draft = nil; previewSelection = nil; refresh()
+            if notifySelection { onSelected?() }
+        }
         if !isEditing {
             guard let r = previewSelection, r.width >= 3, r.height >= 3 else { return }
-            history = ShotHistory(ShotState(selection: r)); selectingPreview = false; onSelected?()
+            history = ShotHistory(ShotState(selection: r)); selectingPreview = false; notifySelection = true
         } else if let r = previewSelection {
             var next = history.state; next.selection = r; history.commit(next)
         } else if let a = draft {

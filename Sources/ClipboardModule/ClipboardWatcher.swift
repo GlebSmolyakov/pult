@@ -43,6 +43,7 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
     private var pending = false
     private var pollID = 0
     private let historyHook: ClipboardHistoryHook
+    private let shutdown: HistoryShutdown
     private var historyRegistration: UUID?
     private var screenshotRegistration: UUID?
     private var activationObserver: NSObjectProtocol?
@@ -52,7 +53,7 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
     public private(set) var stopped = false
     public var onFailure: (() -> Void)?
 
-    public init(settings: PultSettings, model: HistoryModel, board: ClipboardWatchPasteboard? = nil, quiet: QuietPasteboard = .shared, historyHook: ClipboardHistoryHook = .shared, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, wallNow: @escaping () -> Double = { Date().timeIntervalSince1970 }, source: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }, enqueue: ((@escaping () -> Void) -> Void)? = nil, deliver: @escaping (@escaping () -> Void) -> Void = { body in DispatchQueue.main.async { body() } }) {
+    public init(settings: PultSettings, model: HistoryModel, board: ClipboardWatchPasteboard? = nil, quiet: QuietPasteboard = .shared, historyHook: ClipboardHistoryHook = .shared, shutdown: HistoryShutdown? = nil, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, wallNow: @escaping () -> Double = { Date().timeIntervalSince1970 }, source: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }, enqueue: ((@escaping () -> Void) -> Void)? = nil, deliver: @escaping (@escaping () -> Void) -> Void = { body in DispatchQueue.main.async { body() } }) {
         self.settings = settings; self.model = model
         let board = board ?? SystemClipboardWatchPasteboard()
         self.board = board; self.quiet = quiet; self.now = now; self.source = source
@@ -62,16 +63,20 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
         currentSource = source()
         readState = PasteboardReadState(count: board.count)
         self.historyHook = historyHook
-        historyRegistration = historyHook.register { [weak self] in
-            MainActor.assumeIsolated { _ = self?.poll(synchronously: true) }
+        self.shutdown = shutdown ?? .shared
+        historyRegistration = historyHook.registerCapture { [weak self] done in
+            MainActor.assumeIsolated {
+                guard let self else { done(); return }
+                _ = self.poll(forced: true, completion: done)
+            }
         }
-        screenshotRegistration = historyHook.registerScreenshot { [weak self] source, count, png in
+        screenshotRegistration = historyHook.registerOwnedScreenshot { [weak self] source, count, png, owned, operation in
             MainActor.assumeIsolated {
                 guard let self, !self.stopped else { return false }
                 if let source, self.settings.excludedBundleIDs.contains(source) {
                     self.quiet.record(count)
                 }
-                return self.poll(synchronously: true, screenshotSource: source, screenshotCount: count, screenshotPNG: png)
+                return self.poll(forced: true, screenshotSource: source, screenshotCount: count, screenshotPNG: png, ownedScreenshot: owned, operation: operation)
             }
         }
     }
@@ -113,18 +118,23 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
         if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
     }
 
-    public func poll() { poll(synchronously: false) }
+    public func poll() { poll(forced: false) }
 
-    @discardableResult private func poll(synchronously: Bool, screenshotSource: String? = nil, screenshotCount: Int? = nil, screenshotPNG: Data? = nil) -> Bool {
-        guard (!pending || synchronously), !stopped else { return false }
+    @discardableResult private func poll(forced: Bool, screenshotSource: String? = nil, screenshotCount: Int? = nil, screenshotPNG: Data? = nil, ownedScreenshot: Bool = false, operation: UUID? = nil, completion: @escaping () -> Void = {}) -> Bool {
+        guard (!pending || forced), !stopped, shutdown.accepts(continuing: operation) else { completion(); return false }
         let count = board.count
-        guard screenshotCount == nil || screenshotCount == count else { return false }
+        guard screenshotCount == nil || screenshotCount == count else { completion(); return false }
         let isScreenshot = screenshotPNG != nil
         let changed = readState.observe(count, quiet: quiet) || isScreenshot
         let due = now() - lastPrune >= 1
-        guard changed || due else { return false }
+        guard changed || due else { completion(); return false }
         let source = isScreenshot ? screenshotSource : source()
-        let candidate = changed && !settings.recordingPaused && !quiet.shouldSkip(count) ? board.candidate() : nil
+        let candidate: ClipboardReadCandidate?
+        if changed && !settings.recordingPaused && !quiet.shouldSkip(count) {
+            if ownedScreenshot, let screenshotPNG {
+                candidate = ClipboardReadCandidate(types: [["public.png"]], boardTypes: ["public.png"]) { _, _ in screenshotPNG }
+            } else { candidate = board.candidate() }
+        } else { candidate = nil }
         let types = candidate?.types ?? []
         let skip = skipReason(types: Set(types.flatMap { $0 }).union(candidate?.boardTypes ?? []), sourceBundleID: source, excluded: Set(settings.excludedBundleIDs))
         let sourceSkip = isScreenshot ? nil : copySourceSkipReason(current: source, previous: previousSource, switchedAt: switchedAt, now: now(), excluded: Set(settings.excludedBundleIDs))
@@ -136,23 +146,24 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
         let maxItems = settings.maxItems
         let store = model.store
         let timestamp = wallNow()
+        guard shutdown.begin(continuing: operation) else { completion(); return false }
         pending = true
         lastPrune = now()
         pollID += 1
         let id = pollID
         let work: () throws -> (Bool, [ClipRecord]?, Bool) = { [board, quiet] in
             var storedID: Int64?
-            var deferred = deferredAtPoll || quiet.shouldSkip(count)
-            if canRead, board.count == count {
-                deferred = deferred || quiet.shouldSkip(count)
+            var deferred = deferredAtPoll || (!ownedScreenshot && quiet.shouldSkip(count))
+            if canRead, ownedScreenshot || board.count == count {
+                deferred = deferred || (!ownedScreenshot && quiet.shouldSkip(count))
                 if !deferred {
                     do {
                         let snapshot = try readSnapshot(types: types, sourceBundleID: source, maxBytes: maxBytes) { index, type in
                             candidate?.read(index, type)
                         }
-                        deferred = quiet.shouldSkip(count)
+                        deferred = !ownedScreenshot && quiet.shouldSkip(count)
                         let expected = screenshotPNG.map { Snapshot(items: [SnapshotItem(reps: [Representation(type: "public.png", data: $0)])], sourceBundleID: source) }
-                        if board.count == count, !deferred, expected == nil || expected == snapshot, let clip = classify(snapshot) {
+                        if (ownedScreenshot || board.count == count), !deferred, expected == nil || expected == snapshot, let clip = classify(snapshot) {
                             storedID = try store.upsert(clip, source: source, now: timestamp)
                         }
                     } catch let reason as SkipReason {
@@ -160,7 +171,7 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
                     }
                 }
             }
-            deferred = deferred || quiet.shouldSkip(count)
+            deferred = deferred || (!ownedScreenshot && quiet.shouldSkip(count))
             let wasDeferred = deferred
             let removed = try store.prune(now: timestamp, retentionDays: retention, maxItems: maxItems, maxBytes: maxHistoryBytes)
             let records = changed || removed ? try store.list() : nil
@@ -168,26 +179,24 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
         }
         var recorded = false
         let finish: (Result<(Bool, [ClipRecord]?, Bool), Error>) -> Void = { [weak self, weak model] result in
-            guard let self, self.pollID == id else { return }
-            self.pending = false
+            defer { completion() }
+            guard let self, !self.stopped else { return }
+            if self.pollID == id { self.pending = false }
             switch result {
             case .success(let (deferred, records, stored)):
                 recorded = stored
                 if changed { self.readState.complete(count, deferred: deferred) }
-                if let records { model?.records = records }
+                if let records, self.pollID == id { model?.records = records }
             case .failure:
                 Logger(subsystem: "local.pult", category: "clipboard").error("Clipboard recording stopped: store failure")
                 self.stop()
                 self.onFailure?()
             }
         }
-        if synchronously {
-            finish(Result { try model.workQueue.sync(execute: work) })
-        } else {
-            enqueue { [deliver] in
-                let result = Result(catching: work)
-                deliver { finish(result) }
-            }
+        if changed { MainStallWatchdog.shared.record(.copy) }
+        enqueue { [deliver, shutdown] in
+            let result = Result(catching: work)
+            deliver { finish(result); shutdown.end() }
         }
         return recorded
     }

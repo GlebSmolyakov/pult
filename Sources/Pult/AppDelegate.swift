@@ -40,23 +40,7 @@ import os
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         settings.appearance.apply()
-        do {
-            let cipher: HistoryCipher
-            do { cipher = try HistoryKeychain.loadOrCreate() }
-            catch { recordingFailure = "Буфер: запись остановлена — нет ключа"; throw error }
-            let store = try ClipStore(path: ClipStore.defaultPath(), cipher: cipher)
-            let clipboard = ClipboardModule(settings: settings, store: store)
-            self.clipboard = clipboard
-            clipboard.onStatusChange = { [weak self] in self?.updateMenu() }
-            clipboard.onCreateSnippet = { [weak self] draft in self?.openSettings(draft: draft) }
-            clipboard.onSnippetHotkeysChange = { [weak self] in
-                self?.screenshots?.retryHotkey()
-                self?.layout?.retryHotkey()
-            }
-        } catch {
-            if recordingFailure == nil { recordingFailure = "Буфер: запись остановлена — ошибка базы" }
-            Logger(subsystem: "local.pult", category: "app").error("Clipboard recording unavailable")
-        }
+        MainStallWatchdog.shared.start()
         recordingObserver = NotificationCenter.default.addObserver(forName: .pultHotkeyRecordingChanged, object: nil, queue: .main) { [weak self] notification in
             let recording = notification.userInfo?["recording"] as? Bool ?? false
             MainActor.assumeIsolated {
@@ -68,14 +52,38 @@ import os
         }
         buildMenu()
         registerHotkey()
-        if let clipboard { clipboard.start(onReady: { [weak self] in self?.startModules() }) }
-        else { startModules() }
+        loadClipboard()
         settingsObserver = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] notification in
             let key = notification.userInfo?["key"] as? String
             MainActor.assumeIsolated {
                 if key == "clipboardHotkey" { self?.registerHotkey() }
                 if key == "appearance" { self?.settings.appearance.apply() }
                 self?.updateMenu()
+            }
+        }
+    }
+
+    private func loadClipboard() {
+        Task { @MainActor [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try ClipStore(path: ClipStore.defaultPath(), cipher: HistoryKeychain.loadOrCreate()) }
+            }.value
+            guard let self else { return }
+            switch result {
+            case .success(let store):
+                let clipboard = ClipboardModule(settings: self.settings, store: store)
+                self.clipboard = clipboard
+                clipboard.onStatusChange = { [weak self] in self?.updateMenu() }
+                clipboard.onCreateSnippet = { [weak self] draft in self?.openSettings(draft: draft) }
+                clipboard.onSnippetHotkeysChange = { [weak self] in
+                    self?.screenshots?.retryHotkey()
+                    self?.layout?.retryHotkey()
+                }
+                clipboard.start(onReady: { [weak self] in self?.startModules() })
+            case .failure(let error):
+                self.recordingFailure = error is HistoryKeyError ? "Буфер: запись остановлена — нет ключа" : "Буфер: запись остановлена — ошибка базы"
+                Logger(subsystem: "local.pult", category: "app").error("Clipboard recording unavailable")
+                self.startModules()
             }
         }
     }
@@ -114,6 +122,11 @@ import os
             return
         }
         clipboard.importCopyLess(at: URL(fileURLWithPath: arguments[index + 1]), completion: show)
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        HistoryShutdown.shared.drain { sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {

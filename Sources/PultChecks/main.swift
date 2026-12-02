@@ -42,6 +42,8 @@ MainActor.assumeIsolated {
         catch { print("layout benchmark: \(error)"); exit(1) }
     }
     let tests: [(String, () throws -> Void)] = [
+        ("main stalls and large copies", mainStallChecks),
+        ("export ownership and history shutdown", exportOwnershipAndHistoryShutdownChecks),
         ("review selection", reviewSelectionRegressions), ("review watcher", reviewWatcherRegressions), ("selection history capture", selectionHistoryCaptureChecks), ("review hotkeys", reviewHotkeyRegressions), ("review snippet save conflicts", reviewSnippetSaveConflicts),
         ("copyless secret merge", copyLessSecretMergeChecks), ("copyless future secrets", copyLessFutureSecretChecks), ("copyless unknown content", copyLessUnknownContentChecks),
         ("copyless archive merge", copyLessArchiveMergeChecks), ("copyless dates", copyLessDateChecks), ("copyless discarded secrets", copyLessDiscardedSecretChecks),
