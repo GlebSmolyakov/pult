@@ -1568,12 +1568,7 @@ private final class PreviewRequests: @unchecked Sendable {
 }
 
 private func historySearchTitle(_ text: String, query: String) -> String {
-    let matches = query.split(whereSeparator: { $0.isWhitespace }).compactMap { text.range(of: String($0), options: [.caseInsensitive, .diacriticInsensitive]) }
-    if let match = matches.min(by: { $0.lowerBound < $1.lowerBound }), text.distance(from: text.startIndex, to: match.lowerBound) > 24 {
-        let start = text.index(match.lowerBound, offsetBy: -16, limitedBy: text.startIndex) ?? text.startIndex
-        return "…" + text[start...].prefix(4000).components(separatedBy: .newlines).joined(separator: " ")
-    }
-    return text.components(separatedBy: .newlines).joined(separator: " ")
+    String(text.prefix(4000)).components(separatedBy: .newlines).joined(separator: " ")
 }
 
 private final class URLTypesetter: NSATSTypesetter {
