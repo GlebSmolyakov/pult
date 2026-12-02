@@ -220,6 +220,10 @@ public struct SettingsPermissionState {
 }
 
 @MainActor private final class GeneralSettingsView: SettingsForm {
+    private let updateStatus = NSTextField(wrappingLabelWithString: "")
+    private let updates = UpdatePreferences.shared
+    private let automaticUpdates = NSButton(checkboxWithTitle: "Обновлять автоматически", target: nil, action: nil)
+    private let checkUpdates = NSButton(title: "Проверить обновления", target: nil, action: nil)
     private let settings: PultSettings
     private let clear: () -> Void
     private let login = NSButton(checkboxWithTitle: "Запускать при входе", target: nil, action: nil)
@@ -241,6 +245,14 @@ public struct SettingsPermissionState {
         NotificationCenter.default.addObserver(self, selector: #selector(syncAppearance), name: .pultSettingsDidChange, object: settings)
         group("Приложение", rows: [("", login), ("Оформление", appearanceChoice), ("Запись буфера", pause)])
         group("История", rows: [("Хранение", NSTextField(labelWithString: "на этом Mac, зашифровано")), ("", clearButton)])
+        automaticUpdates.target = self; automaticUpdates.action = #selector(toggleUpdates)
+        automaticUpdates.identifier = NSUserInterfaceItemIdentifier("automaticUpdates")
+        checkUpdates.target = self; checkUpdates.action = #selector(checkForUpdates)
+        checkUpdates.identifier = NSUserInterfaceItemIdentifier("checkUpdates")
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        group("Обновления", rows: [("", automaticUpdates), ("", checkUpdates), ("Версия", NSTextField(labelWithString: version)), ("", updateStatus)])
+        NotificationCenter.default.addObserver(self, selector: #selector(syncUpdateStatus), name: UpdatePreferences.statusDidChange, object: updates)
+        syncUpdateStatus()
         permissions.orientation = .vertical; permissions.alignment = .leading; permissions.spacing = 10
         wideGroup("Разрешения", content: permissions)
         refresh()
@@ -253,7 +265,15 @@ public struct SettingsPermissionState {
     @objc private func syncAppearance() {
         appearanceChoice.selectItem(at: PultAppearance.allCases.firstIndex(of: settings.appearance) ?? 0)
     }
+    @objc private func syncUpdateStatus() { updateStatus.stringValue = updates.status }
+    @objc private func toggleUpdates() {
+        updates.isEnabled = automaticUpdates.state == .on
+        checkUpdates.isEnabled = updates.isEnabled
+    }
+    @objc private func checkForUpdates() { updates.checkForUpdates() }
     func refresh() {
+        automaticUpdates.state = updates.isEnabled ? .on : .off
+        checkUpdates.isEnabled = updates.isEnabled
         syncAppearance()
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         pause.state = settings.recordingPaused ? .on : .off

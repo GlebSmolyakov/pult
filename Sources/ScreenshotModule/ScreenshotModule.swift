@@ -10,6 +10,7 @@ import os
     private var windows: [ShotWindow] = []
     private var activeEditor: ShotEditorView?
     private var previousApplication: NSRunningApplication?
+    public var isScreenshotOpen: Bool { capturing || saving || session.isOpen || session.captureID != nil }
     private var capturing = false
     private var recording = false
     private var registered = false

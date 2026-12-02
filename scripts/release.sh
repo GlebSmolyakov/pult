@@ -9,12 +9,18 @@ case "${1:-}" in
   --dry-run) MODE=dry ;;
   *) echo "использование: scripts/release.sh [--local | --dry-run]" >&2; exit 2 ;;
 esac
+python3 "$ROOT/scripts/release_support.py" check-release-environment "$MODE"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
 TAG="v$VERSION"
 DIST="$ROOT/build/release"
 APP="$DIST/Pult.app"
 ZIP="$DIST/Pult.zip"
 PROFILE="${PULT_NOTARY_PROFILE:-pult-notary}"
+SUPPORT="$ROOT/scripts/release_support.py"
+NOTES="${PULT_RELEASE_NOTES_FILE:-$ROOT/docs/releases/$VERSION.md}"
+if [ ! -s "$NOTES" ]; then
+  echo "нет заметок выпуска: $NOTES" >&2; exit 1
+fi
 
 if [ "$MODE" != dry ]; then
   if [ -n "$(git status --porcelain)" ]; then
@@ -40,14 +46,19 @@ if [ "$MODE" = local ]; then
 fi
 
 rm -rf "$DIST"
-PULT_APP="$APP" PULT_WITH_SEED=0 "$ROOT/scripts/build.sh"
-
-EXTRA="$(cd "$APP" && find . -type f ! -path ./Contents/MacOS/Pult ! -path ./Contents/Info.plist ! -path ./Contents/_CodeSignature/CodeResources)"
-if [ -n "$EXTRA" ]; then
-  echo "в сборке лишние файлы, выпуск остановлен:" >&2
-  echo "$EXTRA" >&2
-  exit 1
+mkdir -p "$DIST"
+if [ "$MODE" != dry ]; then
+  git show HEAD:Resources/sparkle-public-ed-key.txt > "$DIST/committed-sparkle-public-ed-key.txt"
+  python3 "$SUPPORT" latest-version "$DIST/previous.plist"
+  python3 "$SUPPORT" check-version "$ROOT/Resources/Info.plist" "$DIST/previous.plist"
 fi
+PULT_APP="$APP" PULT_WITH_SEED=0 "$ROOT/scripts/build.sh"
+if [ "$MODE" != dry ]; then
+  python3 "$SUPPORT" check-release-key "$APP/Contents/Info.plist" "$ROOT/Resources/sparkle-public-ed-key.txt" "$DIST/committed-sparkle-public-ed-key.txt"
+fi
+
+python3 "$SUPPORT" check-files "$APP"
+python3 "$SUPPORT" check-security "$APP"
 codesign --verify --strict --deep "$APP"
 ditto -c -k --norsrc --keepParent "$APP" "$ZIP"
 
@@ -75,10 +86,20 @@ if [ "$MODE" = apple ]; then
   ditto -c -k --norsrc --keepParent "$APP" "$ZIP"
 fi
 
+SIGN_UPDATE="$ROOT/.build/artifacts/sparkle/Sparkle/bin/sign_update"
+if [ -n "${PULT_SPARKLE_KEY_FILE:-}" ]; then
+  SIGNATURE="$("$SIGN_UPDATE" --ed-key-file "$PULT_SPARKLE_KEY_FILE" -p "$ZIP")"
+else
+  SIGNATURE="$("$SIGN_UPDATE" -p "$ZIP")"
+fi
+PUBLIC_KEY="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$APP/Contents/Info.plist")"
+swift "$ROOT/scripts/update-crypto.swift" verify "$ZIP" "$SIGNATURE" "$PUBLIC_KEY"
+APPCAST="$DIST/appcast.xml"
+python3 "$SUPPORT" appcast "$APP/Contents/Info.plist" "$ZIP" "$SIGNATURE" "$NOTES" "$APPCAST"
 echo "$ZIP"
 shasum -a 256 "$ZIP"
-case "$MODE" in
-  apple) echo "дальше: gh release create $TAG \"$ZIP\" --title \"Пульт $VERSION\" --notes-file <заметки>" ;;
-  local) echo "дальше: gh release create $TAG \"$ZIP\" --title \"Пульт $VERSION, бета без подписи Apple\" --notes-file <заметки>" ;;
-  dry) echo "пробная сборка, не для выпуска" ;;
-esac
+if [ "$MODE" = dry ]; then
+  echo "пробная сборка, не для выпуска"
+else
+  printf 'дальше: gh release create %q %q %q --title %q --notes-file %q\n' "$TAG" "$ZIP" "$APPCAST" "Пульт $VERSION" "$NOTES"
+fi

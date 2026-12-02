@@ -28,6 +28,7 @@ private struct PasteRequest: Sendable {
     public private(set) var recordingStopped = false
     public var onStatusChange: (() -> Void)?
     public var onCreateSnippet: ((SnippetDraft) -> Void)?
+    public var isHistoryOpen: Bool { panel?.isVisible == true }
     private var panel: HistoryPanel?
     private var settingsObserver: NSObjectProtocol?
     private let logger = Logger(subsystem: "local.pult", category: "clipboard")

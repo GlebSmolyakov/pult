@@ -1,5 +1,6 @@
 import AppKit
 import PultSettingsUI
+import PultUpdates
 import ServiceManagement
 import PultCore
 import ClipboardModule
@@ -9,6 +10,7 @@ import Carbon.HIToolbox
 import os
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var updates: UpdateController?
     private var recordingFailure: String?
     private var hotkeyRegistered = false
     private var stateItem: NSMenuItem?
@@ -41,6 +43,12 @@ import os
     func applicationDidFinishLaunching(_ notification: Notification) {
         settings.appearance.apply()
         MainStallWatchdog.shared.start()
+        let updates = UpdateController(preferences: .shared, hasOpenWindows: { [weak self] in
+            UpdateController.hasOpenWindows(NSApp.windows, statusItemWindow: self?.statusItem?.button?.window) ||
+                self?.clipboard?.isHistoryOpen == true || self?.screenshots?.isScreenshotOpen == true
+        })
+        self.updates = updates
+        updates.start()
         recordingObserver = NotificationCenter.default.addObserver(forName: .pultHotkeyRecordingChanged, object: nil, queue: .main) { [weak self] notification in
             let recording = notification.userInfo?["recording"] as? Bool ?? false
             MainActor.assumeIsolated {
@@ -125,11 +133,15 @@ import os
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let updates {
+            return updates.prepareToTerminate(shutdown: .shared) { sender.reply(toApplicationShouldTerminate: true) }
+        }
         HistoryShutdown.shared.drain { sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        updates?.applicationWillTerminate()
         screenshots?.stop()
         layout?.stop()
         HotkeyCenter.shared.unregister(id: "clipboard.history")

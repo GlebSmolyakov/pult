@@ -2,8 +2,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-swift build -c release --arch arm64
-BIN="$(swift build -c release --arch arm64 --show-bin-path)"
+swift build -c release --arch arm64 --disable-sandbox --cache-path .build/cache
+BIN="$(swift build -c release --arch arm64 --disable-sandbox --cache-path .build/cache --show-bin-path)"
 APP="${PULT_APP:-$ROOT/build/Pult.app}"
 case "$APP" in
   *.app) ;;
@@ -13,6 +13,19 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp "$BIN/Pult" "$APP/Contents/MacOS/Pult"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+KEY_FILE="${PULT_SPARKLE_PUBLIC_KEY_FILE:-$ROOT/Resources/sparkle-public-ed-key.txt}"
+python3 "$ROOT/scripts/release_support.py" configure-key "$APP/Contents/Info.plist" "$KEY_FILE"
+FRAMEWORK="$ROOT/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+HELPER="$APP/Contents/Helpers/PultUpdater.app"
+mkdir -p "$HELPER/Contents/MacOS" "$HELPER/Contents/Frameworks" "$HELPER/Contents/Resources"
+cp "$BIN/PultUpdater" "$HELPER/Contents/MacOS/PultUpdater"
+cp "$ROOT/Resources/PultUpdater-Info.plist" "$HELPER/Contents/Info.plist"
+cp "$ROOT/Resources/cancel-appcast.xml" "$HELPER/Contents/Resources/cancel-appcast.xml"
+ditto "$FRAMEWORK" "$HELPER/Contents/Frameworks/Sparkle.framework"
+rm -rf "$HELPER/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" "$HELPER/Contents/Frameworks/Sparkle.framework/XPCServices"
+if [ -n "${PULT_FEED_URL:-}" ]; then
+  python3 "$ROOT/scripts/release_support.py" configure-feed "$APP/Contents/Info.plist" "$HELPER/Contents/Info.plist" "$PULT_FEED_URL"
+fi
 if [ "${PULT_WITH_SEED:-1}" = 1 ] && [ -f "$ROOT/local/layout-seed.txt" ]; then
   mkdir -p "$APP/Contents/Resources"
   cp "$ROOT/local/layout-seed.txt" "$APP/Contents/Resources/layout-seed.txt"
@@ -25,6 +38,16 @@ TIMESTAMP=""
 if [ "${PULT_TIMESTAMP:-0}" = 1 ]; then
   TIMESTAMP="--timestamp"
 fi
+SPARKLE="$HELPER/Contents/Frameworks/Sparkle.framework"
+for CODE in "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app"; do
+  codesign --force --options runtime $TIMESTAMP --sign "${IDENTITY:--}" "$CODE"
+done
+codesign --force --options runtime $TIMESTAMP --sign "${IDENTITY:--}" "$SPARKLE"
+SIGNING_DIR="$(mktemp -d "$ROOT/.build/pult-signing.XXXXXX")"
+trap 'rm -rf "$SIGNING_DIR"' EXIT
+codesign -dv --verbose=4 "$SPARKLE" 2> "$SIGNING_DIR/metadata.txt"
+python3 "$ROOT/scripts/release_support.py" signing-entitlements "$ROOT/Resources/PultUpdater.entitlements" "$SIGNING_DIR/metadata.txt" "$SIGNING_DIR/PultUpdater.entitlements"
+codesign --force --options runtime $TIMESTAMP --entitlements "$SIGNING_DIR/PultUpdater.entitlements" --sign "${IDENTITY:--}" "$HELPER"
 codesign --force --options runtime $TIMESTAMP --entitlements "$ROOT/Resources/Pult.entitlements" --sign "${IDENTITY:--}" "$APP"
-codesign --verify --strict "$APP"
+codesign --verify --deep --strict "$APP"
 echo "$APP"
