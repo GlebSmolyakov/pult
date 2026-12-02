@@ -226,6 +226,7 @@ public struct SettingsPermissionState {
     private let checkUpdates = NSButton(title: "Проверить обновления", target: nil, action: nil)
     private let settings: PultSettings
     private let clear: () -> Void
+    private let loginStatus = NSTextField(wrappingLabelWithString: "")
     private let login = NSButton(checkboxWithTitle: "Запускать при входе", target: nil, action: nil)
     private let pause = NSButton(checkboxWithTitle: "Приостановить запись", target: nil, action: nil)
     private let permissions = NSStackView()
@@ -233,8 +234,9 @@ public struct SettingsPermissionState {
     private let permissionState: () -> SettingsPermissionState
     init(settings: PultSettings, canClear: Bool, clear: @escaping () -> Void, permissionState: @escaping () -> SettingsPermissionState) {
         self.settings = settings; self.clear = clear; self.permissionState = permissionState
-        super.init(height: 386)
+        super.init(height: 422)
         login.target = self; login.action = #selector(toggleLogin)
+        NotificationCenter.default.addObserver(self, selector: #selector(syncLogin), name: LoginLaunchController.statusDidChange, object: nil)
         pause.target = self; pause.action = #selector(togglePause)
         let clearButton = NSButton(title: "Очистить историю…", target: self, action: #selector(clearHistory))
         clearButton.isEnabled = canClear
@@ -243,7 +245,7 @@ public struct SettingsPermissionState {
         appearanceChoice.action = #selector(changeAppearance)
         appearanceChoice.identifier = NSUserInterfaceItemIdentifier("appearanceChoice")
         NotificationCenter.default.addObserver(self, selector: #selector(syncAppearance), name: .pultSettingsDidChange, object: settings)
-        group("Приложение", rows: [("", login), ("Оформление", appearanceChoice), ("Запись буфера", pause)])
+        group("Приложение", rows: [("", login), ("", loginStatus), ("Оформление", appearanceChoice), ("Запись буфера", pause)])
         group("История", rows: [("Хранение", NSTextField(labelWithString: "на этом Mac, зашифровано")), ("", clearButton)])
         automaticUpdates.target = self; automaticUpdates.action = #selector(toggleUpdates)
         automaticUpdates.identifier = NSUserInterfaceItemIdentifier("automaticUpdates")
@@ -265,6 +267,10 @@ public struct SettingsPermissionState {
     @objc private func syncAppearance() {
         appearanceChoice.selectItem(at: PultAppearance.allCases.firstIndex(of: settings.appearance) ?? 0)
     }
+    @objc private func syncLogin() {
+        login.state = LoginLaunchController.shared.isEnabled ? .on : .off
+        loginStatus.stringValue = LoginLaunchController.shared.statusText
+    }
     @objc private func syncUpdateStatus() { updateStatus.stringValue = updates.status }
     @objc private func toggleUpdates() {
         updates.isEnabled = automaticUpdates.state == .on
@@ -275,7 +281,8 @@ public struct SettingsPermissionState {
         automaticUpdates.state = updates.isEnabled ? .on : .off
         checkUpdates.isEnabled = updates.isEnabled
         syncAppearance()
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        login.state = LoginLaunchController.shared.isEnabled ? .on : .off
+        loginStatus.stringValue = LoginLaunchController.shared.statusText
         pause.state = settings.recordingPaused ? .on : .off
         permissions.arrangedSubviews.forEach { permissions.removeArrangedSubview($0); $0.removeFromSuperview() }
         let current = permissionState()
@@ -311,13 +318,7 @@ public struct SettingsPermissionState {
     @objc private func togglePause() { settings.recordingPaused = pause.state == .on }
     @objc private func clearHistory() { clear() }
     @objc private func toggleLogin() {
-        do {
-            if login.state == .on { try SMAppService.mainApp.register() }
-            else { try SMAppService.mainApp.unregister() }
-        } catch {
-            let alert = NSAlert(); alert.messageText = "Не удалось изменить запуск при входе."
-            if let window { alert.beginSheetModal(for: window) }
-        }
+        LoginLaunchController.shared.setEnabled(login.state == .on)
         refresh()
     }
     @objc private func openPermission(_ sender: NSButton) {

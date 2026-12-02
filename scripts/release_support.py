@@ -32,8 +32,8 @@ def check_files(app):
     helper = "Contents/Helpers/PultUpdater.app/Contents"
     prefix = helper + "/Frameworks/Sparkle.framework"
     expected = {f"{prefix}/{key}": value for key, value in json.loads((ROOT / "scripts/sparkle-files.json").read_text()).items()}
-    expected.update({key: "directory" for key in ["Contents", "Contents/MacOS", "Contents/Helpers", "Contents/Helpers/PultUpdater.app", helper, helper + "/MacOS", helper + "/Frameworks", helper + "/Resources", helper + "/_CodeSignature", prefix, "Contents/_CodeSignature"]})
-    expected.update({key: "file" for key in ["Contents/MacOS/Pult", "Contents/Info.plist", "Contents/_CodeSignature/CodeResources", helper + "/MacOS/PultUpdater", helper + "/Info.plist", helper + "/_CodeSignature/CodeResources", helper + "/Resources/cancel-appcast.xml"]})
+    expected.update({key: "directory" for key in ["Contents", "Contents/Library", "Contents/Library/LaunchAgents", "Contents/MacOS", "Contents/Helpers", "Contents/Helpers/PultUpdater.app", helper, helper + "/MacOS", helper + "/Frameworks", helper + "/Resources", helper + "/_CodeSignature", prefix, "Contents/_CodeSignature"]})
+    expected.update({key: "file" for key in ["Contents/Library/LaunchAgents/local.pult.agent.plist", "Contents/MacOS/Pult", "Contents/Info.plist", "Contents/_CodeSignature/CodeResources", helper + "/MacOS/PultUpdater", helper + "/Info.plist", helper + "/_CodeSignature/CodeResources", helper + "/Resources/cancel-appcast.xml"]})
     actual = {}
     for base, directories, files in os.walk(app):
         for name in directories + files:
@@ -74,6 +74,7 @@ def configure_feed(plist, helper_plist, url):
         raise ValueError("Тестовая лента должна быть локальным HTTP(S)-адресом")
     values = read_plist(plist)
     values["SUFeedURL"] = url
+    values["PULTLocalUpdateTesting"] = True
     Path(plist).write_bytes(plistlib.dumps(values))
     helper = read_plist(helper_plist)
     helper["NSAppTransportSecurity"] = {"NSAllowsLocalNetworking": True}
@@ -86,6 +87,11 @@ def command_output(arguments):
 
 def check_security(app):
     app = Path(app)
+    if read_plist(app / "Contents/Info.plist").get("PULTLocalUpdateTesting"):
+        raise ValueError("Тестовый обход простоя запрещён в выпуске")
+    agent = app / "Contents/Library/LaunchAgents/local.pult.agent.plist"
+    if read_plist(agent) != read_plist(ROOT / "Resources/local.pult.agent.plist"):
+        raise ValueError("Неверная конфигурация LaunchAgent")
     main = app / "Contents/MacOS/Pult"
     helper = app / "Contents/Helpers/PultUpdater.app"
     binary = helper / "Contents/MacOS/PultUpdater"

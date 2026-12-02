@@ -13,7 +13,7 @@ import os
     private let deliver: (@escaping () -> Void) -> Void
     private let emit: (String) -> Void
 
-    public init(schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, body in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: body) }, deliver: @escaping (@escaping () -> Void) -> Void = { body in DispatchQueue.main.async(execute: body) }, emit: @escaping (String) -> Void = { message in Logger(subsystem: "local.pult", category: "shutdown").error("\(message, privacy: .public)") }) {
+    public init(schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, body in MainActor.assumeIsolated { ShutdownRunLoop.schedule(after: delay, body) } }, deliver: @escaping (@escaping () -> Void) -> Void = { body in MainActor.assumeIsolated { ShutdownRunLoop.schedule(after: 0, body) } }, emit: @escaping (String) -> Void = { message in Logger(subsystem: "local.pult", category: "shutdown").error("\(message, privacy: .public)") }) {
         self.schedule = schedule; self.deliver = deliver; self.emit = emit
     }
 

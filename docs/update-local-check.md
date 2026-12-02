@@ -15,8 +15,8 @@ export PULT_FEED_URL="http://127.0.0.1:8765/appcast.xml"
 export PULT_SIGN_IDENTITY="Pult Local Signing"
 PULT_APP="$PWD/local/update-live/A/Pult.app" PULT_WITH_SEED=0 scripts/build.sh
 PULT_APP="$PWD/local/update-live/B/Pult.app" PULT_WITH_SEED=0 scripts/build.sh
-/usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 4' local/update-live/B/Pult.app/Contents/Info.plist
-/usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 0.3.1' local/update-live/B/Pult.app/Contents/Info.plist
+/usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 5' local/update-live/B/Pult.app/Contents/Info.plist
+/usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 0.3.2' local/update-live/B/Pult.app/Contents/Info.plist
 codesign --force --options runtime --entitlements Resources/Pult.entitlements --sign "$PULT_SIGN_IDENTITY" local/update-live/B/Pult.app
 codesign --verify --deep --strict local/update-live/B/Pult.app
 ditto -c -k --norsrc --keepParent local/update-live/B/Pult.app local/update-live/www/Pult.zip
@@ -78,7 +78,7 @@ PY
 )"
 ```
 
-Следующая одна команда создаёт и запускает Swift-скрипт канала. Имя и формат соответствуют UpdateMessage.swift: `local.pult.updater.command`, object `UUID:check` или `UUID:install`, userInfo отсутствует. Скрипт принимает первый hello, запоминает его UUID, отправляет команду и слушает только этот сеанс до 90 секунд. Помощник повторяет hello каждые 5 секунд и после рукопожатия. До подтверждения команды скрипт повторяет её по hello, поэтому раннее сообщение до start не теряется. Скрипт не посылает start/cancel и не подменяет рукопожатие Пульта. В прогоне должен работать ровно один помощник. Последующие вызовы используют сохранённый скрипт. Сейчас лента содержит неверную подпись, поэтому ожидается error, а номер A остаётся 3:
+Следующая одна команда создаёт и запускает Swift-скрипт канала. Имя и формат соответствуют UpdateMessage.swift: `local.pult.updater.command`, object `UUID:check` или `UUID:install`, userInfo отсутствует. Скрипт принимает первый hello, запоминает его UUID, отправляет команду и слушает только этот сеанс до 90 секунд. Помощник повторяет hello каждые 5 секунд и после рукопожатия. До подтверждения команды скрипт повторяет её по hello, поэтому раннее сообщение до start не теряется. Скрипт не посылает start/cancel и не подменяет рукопожатие Пульта. В прогоне должен работать ровно один помощник. Последующие вызовы используют сохранённый скрипт. Сейчас лента содержит неверную подпись, поэтому ожидается error, а номер A остаётся 4:
 
 ```bash
 cat > local/update-live/channel.swift <<'SWIFT' && swift -sdk /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk -target arm64-apple-macosx15.0 local/update-live/channel.swift check error
@@ -142,7 +142,7 @@ catch { fputs("Quit failed: \(error)\n", stderr); exit(1) }
 SWIFT
 ```
 
-Пульт должен дождаться истории и начатого экспорта (не более 10 секунд), завершиться и остаться закрытым. Sparkle ставит B при выходе. Дождитесь номера 4 (не более 90 секунд) и ухода старого помощника:
+Пульт должен дождаться истории и начатого экспорта (не более 10 секунд), завершиться и остаться закрытым. Sparkle ставит B при выходе. Дождитесь номера 5 (не более 90 секунд) и ухода старого помощника:
 
 ```bash
 python3 - <<'PY'
@@ -157,14 +157,14 @@ for attempt in range(90):
     rows = subprocess.check_output(['/bin/ps', '-axo', 'command='], text=True).splitlines()
     running = any(row == str(binary) or row.startswith(str(binary) + ' ') for row in rows for binary in binaries)
     try:
-        if plistlib.loads(p.read_bytes())['CFBundleVersion'] == '4' and not running:
-            print('PASS: version 4 installed; A and its helper are stopped')
+        if plistlib.loads(p.read_bytes())['CFBundleVersion'] == '5' and not running:
+            print('PASS: version 5 installed; A and its helper are stopped')
             break
     except (OSError, ValueError):
         pass
     time.sleep(1)
 else:
-    raise SystemExit('FAIL: version 4 not installed or A/helper still running')
+    raise SystemExit('FAIL: version 5 not installed or A/helper still running')
 PY
 ps -axo pid,ppid,command | /usr/bin/grep '[P]ultUpdater'
 ```
@@ -177,13 +177,13 @@ swift -sdk /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk -target arm64-app
 
 ## Отказ финальной замены без кликов
 
-После закрытия тестового Пульта и ухода помощника восстановите A командой сборки выше (номер снова 3). Оставьте правильную ленту, запустите A, заново получите PID и выполните `check ready`. Только после ready запретите запись в родительский каталог, затем выполните обычный AppleEvent quit командой выше:
+После закрытия тестового Пульта и ухода помощника восстановите A командой сборки выше (номер снова 4). Оставьте правильную ленту, запустите A, заново получите PID и выполните `check ready`. Только после ready запретите запись в родительский каталог, затем выполните обычный AppleEvent quit командой выше:
 
 ```bash
 chmod a-w local/update-live/A
 ```
 
-Ожидается отказ финальной замены в журнале, версия остаётся 3, запрос пароля не появляется. При обычном quit Пульт остаётся закрытым; ошибка сохраняется помощником и при следующем запуске передаётся состоянием installationFailed для строки настроек. Для проверки автоматического восстановления вместо AppleEvent отправьте `install installationRequested` после 120 секунд простоя: при отказе замены помощник запускает прежний Пульт с `--update-failed` и выходит. Новая копия не должна оставлять двух помощников. Сверьте номер, журнал и процессы, затем обязательно верните права:
+Ожидается отказ финальной замены в журнале, версия остаётся 4, запрос пароля не появляется. При обычном quit Пульт остаётся закрытым; ошибка сохраняется помощником и при следующем запуске передаётся состоянием installationFailed для строки настроек. Для проверки автоматического восстановления вместо AppleEvent отправьте `install installationRequested` после 120 секунд простоя: при отказе замены помощник запускает прежний Пульт с `--update-failed` и выходит. Новая копия не должна оставлять двух помощников. Сверьте номер, журнал и процессы, затем обязательно верните права:
 
 ```bash
 /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' local/update-live/A/Pult.app/Contents/Info.plist
@@ -199,3 +199,40 @@ chmod u+w local/update-live/A
 ```bash
 unset PULT_FEED_URL PULT_SPARKLE_PUBLIC_KEY_FILE PULT_SIGN_IDENTITY
 ```
+
+## Установочный выход в простое: обязательный отдельный прогон
+
+После обычного quit восстановите A, оставьте правильную ленту. Локальная сборка не меняет регистрацию LaunchAgent установленной копии. Запустите A с временным аргументом defaults, без изменения сохранённых настроек:
+
+```bash
+open -g "$PWD/local/update-live/A/Pult.app" --args -PULTTestAssumeIdle YES
+swift -sdk /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk -target arm64-apple-macosx15.0 local/update-live/channel.swift check ready
+/usr/bin/log show --last 5m --style compact --predicate 'subsystem == "local.pult" OR subsystem == "local.pult.updater" OR subsystem == "org.sparkle-project.Sparkle"'
+/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' local/update-live/A/Pult.app/Contents/Info.plist
+```
+
+Не отправляйте quit: после ready помощник получает install от самого Пульта. Ожидаются installationRequested, termination reply не позже 15 секунд, замена на номер 5 и запущенный новый Пульт. После успешного запуска старый помощник выходит; новый проходит hello/start. Открытые окна всё ещё запрещают установочный выход. При запуске без аргумента снова требуется настоящий простой. В обычной сборке даже сохранённый PULTTestAssumeIdle игнорируется.
+
+Для финального отказа восстановите A и сначала дождитесь ready без обхода простоя, как выше. Затем запретите запись в родительский каталог через chmod a-w local/update-live/A и отправьте install после настоящего простоя. Проверьте именно финальную ошибку, а не permissionRequired перед скачиванием. Обязательно верните chmod u+w local/update-live/A. При установочном выходе ожидаются прежняя версия, повторный запуск и installationFailed в настройках.
+
+## Агент входа и восстановление после падения
+
+Эту часть выполняйте на установленной обычной сборке, после закрытия локальных копий. Состояние: launchctl print gui/$(id -u)/local.pult.agent. После выхода пользователя процесс не должен появляться вновь. Команда launchctl kickstart gui/$(id -u)/local.pult.agent запускает его под launchd; только затем проверяйте восстановление после аварийного SIGABRT (kill -ABRT конкретного PID Пульта). Новый PID ожидается с учётом ThrottleInterval=10. Ручной повторный запуск должен активировать первый экземпляр и завершиться с 0. Флажок выключения сохраняет историю, снимает агент и перезапускает Пульт вручную; проверьте отсутствие job через launchctl print. Не посылайте сигнал установленной копии до завершения ожидающих записей и экспорта.
+
+
+## Перерегистрация после обновления и установка командой
+
+На обычной установленной сборке с включённым агентом обновите CFBundleVersion либо plist агента и установите подписанную сборку. При первом запуске до появления интерфейса ожидаются штатный выход, короткий процесс Pult --login-maintenance и один Пульт под launchd. Проверьте launchctl print gui/$(id -u)/local.pult.agent: program соответствует установленному бандлу, PID совпадает с единственным рабочим Пультом. Повторный запуск той же ревизии под агентом не должен перезапускать Пульт. Явно выключенный флажок запрещает регистрацию. При requiresApproval Пульт делает одну попытку register и показывает указание для настроек macOS, если разрешение всё ещё нужно.
+
+Откройте редактор шаблона с несохранённым текстом или снимок, измените флажок запуска. До закрытия всех окон Пульт продолжает работать; строка настроек просит закрыть окна. Закройте окна с сохранением по обычному порядку: затем допускается передача агенту. Проверьте и окно, открытое во время подготовки передачи: оно также откладывает выход.
+
+Для проверки установщика используйте штатную команду README при включённом агенте: журнал должен показывать обычный quit и termination reply до замены, старый PID не должен восстанавливаться во время копирования. После установки запускается новый бандл с --login-installed и восстанавливает регистрацию. Если PULT_DEST указывает на другую копию, а агент зарегистрирован для текущей, ожидается отказ до bootout и удаления. Автоматические fixtures без воздействия на работающий Пульт: python3 scripts/check_install.py.
+
+
+## Восстановление после сбоя регистрации
+
+На тестовой установленной копии оборвите обслуживание после unregister, сохранив включённый выбор. Следующий запуск должен сделать одну попытку регистрации даже при свежем loginLaunchAwaitingManagedProcess. При отказе разрешения остаётся строка в настройках; повторов в этом запуске нет. После успешной регистрации без свежего ожидания ручной экземпляр передаёт управление агенту до интерфейса.
+
+Признак loginLaunchAwaitingManagedProcess теперь хранит Date. Значение старше 60 секунд или старый Bool не блокирует bootstrap. Незавершённый loginLaunchPendingChoice включения остаётся после ошибки register и исчезает после успешной регистрации. При явном выключении регистрация не выполняется даже с оставшимся pendingChoice=true.
+
+Если kickstart принят, но целевой Пульт не появился, помощник ждёт до 10 секунд и ровно один раз вызывает LaunchServices. После результата или 10 секунд ожидания ответа LaunchServices помощник выходит. Повторных kickstart и циклов запуска нет. Эти сценарии с подставными службами и часами покрывает PultChecks; реальные службы проверяет прораб вне песочницы.

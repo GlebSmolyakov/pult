@@ -1,11 +1,11 @@
 import Foundation
 
 public enum UpdateCommand: String, CaseIterable {
-    case start, cancel, check, install, stop, quit, ping
+    case start, cancel, relaunch, check, install, stop, quit, ping
 }
 
 public enum UpdateState: String, CaseIterable {
-    case hello, cancelling, alive, started, checking, ready, installationRequested, upToDate, error, permissionRequired, installationFailed, cancellationFailed, stopped
+    case hello, relaunching, cancelling, alive, started, checking, ready, installationRequested, upToDate, error, permissionRequired, installationFailed, cancellationFailed, stopped
 }
 
 public enum UpdateChannel {

@@ -62,6 +62,9 @@ public final class LayoutModule {
     private var busy: Bool { pending || selectionPending || correction != nil }
     private var diagnostics = LayoutDiagnostics()
     private var watchdog = LayoutBusyWatchdog()
+    private var decisionDeadline = LayoutDecisionDeadline()
+    private let tapShutdown = LayoutTapShutdown()
+    private var terminationReleased = false
     private var manualApplying = false
     private var stopped = false
     private var retainedQueue = LayoutRetainedQueue<CGEvent>()
@@ -122,11 +125,16 @@ public final class LayoutModule {
         retry = timer
         RunLoop.main.add(timer, forMode: .common)
     }
+    public func beginTermination() { tapShutdown.begin() }
+    public func cancelTermination() {
+        tapShutdown.cancel { [weak self] in self?.terminationReleased = false }
+    }
     public func stop() {
-        lock.lock(); stopped = true; cancelPending()
-        option.reset(clearHeldKeys: true)
+        beginTermination()
+        lock.lock(); stopped = true; lock.unlock()
+        tapShutdown.finish()
+        lock.lock()
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
-        if let tapLoop { CFRunLoopStop(tapLoop) }
         lock.unlock()
         retry?.invalidate()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
@@ -233,6 +241,7 @@ public final class LayoutModule {
             self.tap = port
             self.failure = port == nil ? "Раскладка: перехватчик не создан" : nil
             self.tapLoop = CFRunLoopGetCurrent()
+            self.tapShutdown.connect(loop: CFRunLoopGetCurrent()) { [weak self] in self?.serviceKeyboardSafety() }
             let stopped = self.stopped
             self.lock.unlock()
             DispatchQueue.main.async { [weak self] in self?.onStatusChange?() }
@@ -248,6 +257,8 @@ public final class LayoutModule {
                 LayoutDiagnostics.emit(.tapSource)
                 self.lock.lock(); self.retireTap(port); self.lock.unlock()
             }
+            if self.tapShutdown.isRequested { self.serviceKeyboardSafety() }
+            self.tapShutdown.disconnect()
             self.lock.lock(); self.tap = nil; self.tapLoop = nil; self.thread = nil; self.lock.unlock()
         }
         self.thread = thread
@@ -255,11 +266,40 @@ public final class LayoutModule {
         thread.start()
     }
     private func receive(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
-        tapInput.receive(type: type, passthrough: Unmanaged.passUnretained(event)) {
+        if tapShutdown.isRequested, !terminationReleased { serviceKeyboardSafety() }
+        return tapInput.receive(type: type, passthrough: Unmanaged.passUnretained(event), bypass: tapShutdown.isRequested) {
             receiveLocked(type, event)
         }
     }
+    private func serviceKeyboardSafety() {
+        if terminationReleased { return }
+        lock.lock(); defer { lock.unlock() }
+        releaseKeyboardIfNeeded()
+        if let remaining = decisionDeadline.remaining, remaining > 0 { tapShutdown.wake(after: remaining) }
+    }
+    private func releaseKeyboardIfNeeded() {
+        let expired = decisionDeadline.expired
+        guard tapShutdown.isRequested || expired else { return }
+        if expired, decisionDeadline.shouldLogRelease() { LayoutDiagnostics.emit(.correctionMainBusy) }
+        decisionDeadline.cancel()
+        learning.cancel()
+        generation += 1
+        correction = nil
+        selection = nil
+        selectionGate.finish()
+        manualApplying = false
+        state.reset()
+        option.reset(clearHeldKeys: true)
+        inputContext = false
+        LayoutEmergencyRelease.drain(queue: &eventQueue, retained: &retainedQueue, secure: { IsSecureEventInputEnabled() }) { event, pid in
+            Self.markOwnEvent(event)
+            event.postToPid(pid)
+        }
+        if tapShutdown.isRequested { terminationReleased = true }
+    }
     private func receiveLocked(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+        releaseKeyboardIfNeeded()
+        if tapShutdown.isRequested { return Unmanaged.passUnretained(event) }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             option.reset(clearHeldKeys: true)
             LayoutDiagnostics.emit(type == .tapDisabledByTimeout ? .tapTimeout : .tapUser)
@@ -428,6 +468,8 @@ public final class LayoutModule {
                 let job = PendingCorrection(candidate: candidate, token: generation, pid: LayoutFrontmost.shared.pid, command: command != nil, learningInput: completedInput?.matching(candidate), plan: LayoutCorrection(word: word, boundary: boundary, now: ProcessInfo.processInfo.systemUptime))
                 armWatchdog()
                 correction = job
+                decisionDeadline.begin(id: job.id)
+                tapShutdown.wake(after: LayoutDecisionDeadline.interval)
                 let operation = eventQueue.begin(target: target, trigger: trigger)
                 DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 0.04) { [weak self] in self?.releaseCorrection(id: job.id, operation: operation) }
                 DispatchQueue.main.async { [weak self] in self?.decide(id: job.id) }
@@ -444,6 +486,7 @@ public final class LayoutModule {
             return
         }
         lock.lock(); defer { lock.unlock() }
+        guard !tapShutdown.isRequested, !decisionDeadline.expired else { tapShutdown.wake(); return }
         guard var job = correction, job.id == id, !job.applying else { return }
         guard job.token == generation, pending, operation == self.operation else { cancelPending(reason: .correctionStale); return }
         if let reason = correctionCancellation() { cancelPending(reason: reason); return }
@@ -457,6 +500,11 @@ public final class LayoutModule {
     }
     private func decide(id: UUID) {
         lock.lock()
+        guard !tapShutdown.isRequested, decisionDeadline.start(id: id) else {
+            tapShutdown.wake()
+            lock.unlock()
+            return
+        }
         guard let job = correction, job.id == id, let decisionTable = table else { LayoutDiagnostics.emit(.correctionFailedStale); lock.unlock(); return }
         let previousContext = state.previousWordContext(before: job.plan)
         lock.unlock()
@@ -524,7 +572,7 @@ public final class LayoutModule {
         guard let pid, LayoutFrontmost.authorize(pid) else { return .app }
         if IsSecureEventInputEnabled() { return .secure }
         if token != generation { return .generation }
-        if stopped { return .stale }
+        if stopped || tapShutdown.isRequested { return .stale }
         if LayoutCurrentSource.shared.value != language { return .layout }
         return nil
     }
@@ -578,6 +626,7 @@ public final class LayoutModule {
         }
     }
     private func manual(language: LayoutLanguage) {
+        guard !tapShutdown.isRequested else { return }
         let bundleID = LayoutFrontmost.shared.bundleID
         guard let table else { learning.cancel(); LayoutDiagnostics.emitOutcome(.toggleFailedLayout, counts: LayoutReplayCounts(), bundleID: bundleID); return }
         guard let replacement = state.manualReplacement(current: language, table: table) else { learning.cancel(); LayoutDiagnostics.emit(.selection); beginSelection(changeCase: false); return }
@@ -652,6 +701,7 @@ public final class LayoutModule {
         return replaced ? nil : (failure ?? .stale)
     }
     private func beginSelection(changeCase: Bool) {
+        guard !tapShutdown.isRequested else { return }
         guard !busy else { return }
         armWatchdog()
         selectionGate.begin(generation: generation)
@@ -716,6 +766,7 @@ public final class LayoutModule {
         return trigger
     }
     private func cancelPending(reason: LayoutLogEvent? = nil, resetReason: LayoutEmptyWordReason? = nil, sourceOrigin: LayoutSourceOrigin? = nil) {
+        defer { if !retainedQueue.isPending { decisionDeadline.cancel() } }
         learning.cancel()
         let original = eventQueue.target
         let cancellation = correctionCancellation() ?? reason ?? .correctionStale
@@ -792,6 +843,7 @@ public final class LayoutModule {
     }
     private func finishPending(retyping language: LayoutLanguage? = nil, source: LayoutLanguage? = nil, closing: [LayoutReplayStroke] = []) {
         guard Thread.isMainThread else { return }
+        guard !tapShutdown.isRequested else { tapShutdown.wake(); return }
         guard !IsSecureEventInputEnabled() else { invalidate(); return }
         guard eventQueue.target == target else { invalidate(reason: .appSwitch); return }
         guard LayoutCurrentSource.shared.value == currentLanguage else { invalidate(reason: .layoutSwitch); return }

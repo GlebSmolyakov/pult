@@ -53,9 +53,10 @@ public final class LayoutTapInput {
         self.lock = lock
         self.latency = latency
     }
-    public func receive<Result>(type: CGEventType, passthrough: Result, body: () -> Result) -> Result {
+    public func receive<Result>(type: CGEventType, passthrough: Result, bypass: Bool = false, body: () -> Result) -> Result {
         let started = latency.now()
         defer { latency.finish(type: type, started: started) }
+        if bypass { return passthrough }
         if LayoutMouseGesture.cancelsPending(type), lock.canPassMouse { return passthrough }
         lock.lock(); defer { lock.unlock() }
         return body()

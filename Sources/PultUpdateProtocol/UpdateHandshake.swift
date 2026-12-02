@@ -14,8 +14,12 @@ public struct UpdateHelperHandshake {
 
     public var expired: Bool { mode == nil && now() - startedAt >= 10 }
 
+    public func cancelsRelaunch(_ command: UpdateCommand) -> Bool {
+        mode == .relaunch && (command == .stop || command == .quit)
+    }
+
     public mutating func receive(_ command: UpdateCommand) -> Bool {
-        guard mode == nil, !expired, command == .start || command == .cancel else { return false }
+        guard mode == nil, !expired, command == .start || command == .cancel || command == .relaunch else { return false }
         mode = command
         return true
     }

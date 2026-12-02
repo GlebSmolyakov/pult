@@ -28,13 +28,13 @@ import OSLog
     private lazy var result = UpdateInstallationResult(launch: { [weak self] failed, completion in
         guard let self else { completion(false); return }
         if failed { self.report(.installationFailed) }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = false
-        configuration.addsToRecentItems = false
-        configuration.arguments = failed ? ["--update-failed"] : []
-        NSWorkspace.shared.openApplication(at: self.host.bundleURL, configuration: configuration) { application, error in
-            DispatchQueue.main.async { completion(application != nil && error == nil && application?.isTerminated == false) }
-        }
+        self.launchHost(useAgent: true, failed: failed, completion: completion)
+    }, exit: { [weak self] in self?.finish() })
+    private var recovery: LaunchAgentRecovery?
+    private var maintenanceSucceeded = false
+    private lazy var loginRestart = UpdateInstallationResult(launch: { [weak self] _, completion in
+        guard let self else { completion(false); return }
+        self.launchHost(useAgent: self.maintenanceSucceeded, failed: false, completion: completion)
     }, exit: { [weak self] in self?.finish() })
     private var cancellationFoundNoInstaller = false
     private let logger = Logger(subsystem: "local.pult.updater", category: "updates")
@@ -65,6 +65,23 @@ import OSLog
 
     private func start(_ mode: UpdateCommand) {
         watchdog?.invalidate()
+        if mode == .relaunch {
+            let deadline = ProcessInfo.processInfo.systemUptime + 45
+            var hostExited = false
+            watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if !self.hostIsRunning { hostExited = true }
+                    if hostExited {
+                        self.watchdog?.invalidate()
+                        self.refreshLoginRegistration()
+                    }
+                    else if ProcessInfo.processInfo.systemUptime >= deadline { self.finish() }
+                }
+            }
+            report(.relaunching)
+            return
+        }
         cancelling = mode == .cancel
         startedAt = ProcessInfo.processInfo.systemUptime
         lastPing = startedAt
@@ -106,6 +123,70 @@ import OSLog
         }
     }
 
+    private func refreshLoginRegistration() {
+        let executable = host.bundleURL.appendingPathComponent("Contents/MacOS/Pult")
+        Task {
+            let succeeded = await Task.detached {
+                let process = Process()
+                process.executableURL = executable
+                process.arguments = ["--login-maintenance"]
+                var environment = ProcessInfo.processInfo.environment
+                environment.removeValue(forKey: "PULT_LAUNCH_AGENT")
+                process.environment = environment
+                let ended = DispatchSemaphore(value: 0)
+                process.terminationHandler = { _ in ended.signal() }
+                do { try process.run() } catch { return false }
+                guard ended.wait(timeout: .now() + 25) == .success else {
+                    if process.isRunning { process.terminate() }
+                    return false
+                }
+                return process.terminationStatus == 0
+            }.value
+            if !succeeded { self.logger.error("Login registration maintenance failed") }
+            self.maintenanceSucceeded = succeeded
+            self.loginRestart.complete(installedExpectedVersion: true)
+        }
+    }
+
+    private func launchHost(useAgent: Bool, failed: Bool, completion: @escaping (Bool) -> Void) {
+        let recovery = LaunchAgentRecovery(kick: { completion in
+            let hostURL = self.host.bundleURL
+            Task {
+                let result = await Task.detached { LaunchAgentRestart.kickstart(host: hostURL) }.value
+                completion(result)
+            }
+        }, wait: { timeout, completion in
+            self.waitForHost(deadline: ProcessInfo.processInfo.systemUptime + timeout, completion: completion)
+        }, open: { completion in
+            self.openHost(failed: failed, completion: completion)
+        })
+        self.recovery = recovery
+        recovery.start(useAgent: useAgent, completion: completion)
+    }
+
+    private func waitForHost(deadline: TimeInterval, completion: @escaping (Bool) -> Void) {
+        if hostIsRunning { completion(true) }
+        else if ProcessInfo.processInfo.systemUptime >= deadline { completion(false) }
+        else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.waitForHost(deadline: deadline, completion: completion) } }
+    }
+
+    private func openHost(failed: Bool, completion: @escaping (Bool) -> Void) {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        configuration.arguments = failed ? ["--update-failed"] : []
+        var completed = false
+        let finish: (Bool) -> Void = { running in
+            guard !completed else { return }
+            completed = true
+            completion(running)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { finish(false) }
+        NSWorkspace.shared.openApplication(at: host.bundleURL, configuration: configuration) { application, error in
+            DispatchQueue.main.async { finish(application != nil && error == nil && application?.isTerminated == false) }
+        }
+    }
+
     private func waitForPreviousProcess() {
         let previousRunning = NSRunningApplication.runningApplications(withBundleIdentifier: "local.pult.updater").contains {
             $0.processIdentifier != getpid() && !$0.isTerminated && $0.bundleURL?.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL
@@ -124,7 +205,13 @@ import OSLog
             if handshake.receive(command) { start(command) }
             return
         }
+        if handshake.mode == .relaunch {
+            if command == .relaunch { report(.relaunching) }
+            else if handshake.cancelsRelaunch(command) { finish() }
+            return
+        }
         switch command {
+        case .relaunch: break
         case .start, .cancel:
             if command == handshake.mode { report(cancelling ? .cancelling : .started) }
         case .ping: lastPing = ProcessInfo.processInfo.systemUptime; report(.alive)
@@ -280,7 +367,7 @@ import OSLog
         if prepared || installing || installationBegan { failInstallation() }
     }
 
-    func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool { installing && !stopping && !cancelling }
+    func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool { false }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
         if cancelling {

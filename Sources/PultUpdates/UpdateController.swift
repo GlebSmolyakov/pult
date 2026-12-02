@@ -69,6 +69,10 @@ import PultUpdateProtocol
     private var stopping = false
     private var cancellationStarted: TimeInterval?
     private var lostHelper = false
+    private var loginHandoff: ((Bool) -> Void)?
+    private var relaunchOnly = false
+    private var launchHandoffConfirmed = false
+    private var recoverAfterHandoff = false
     private var launching = false
     private var terminationPending = false
     private var exitingForUpdate = false
@@ -95,7 +99,10 @@ import PultUpdateProtocol
         self.launcher = launcher ?? WorkspaceUpdateHelper()
         self.restoredFailure = restoredFailure
         helperURL = bundle.bundleURL.appendingPathComponent("Contents/Helpers/PultUpdater.app")
-        policy = UpdateInstallationPolicy(now: now, idleTime: idleTime, hasOpenWindows: hasOpenWindows)
+        policy = UpdateInstallationPolicy(now: now, idleTime: {
+            if UpdateTestMode.idleOverride(info: bundle.infoDictionary ?? [:], requested: UserDefaults.standard.bool(forKey: "PULTTestAssumeIdle")) { return 120 }
+            return idleTime()
+        }, hasOpenWindows: hasOpenWindows)
         super.init()
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(receiveNotification(_:)),
             name: UpdateChannel.stateName, object: nil, suspensionBehavior: .deliverImmediately)
@@ -129,7 +136,7 @@ import PultUpdateProtocol
             if !success { self.receive(cancellationOnly ? .cancellationFailed : .error) }
             else {
                 self.lostHelper = true
-                self.beginHandshake(cancellationOnly: cancellationOnly || !self.preferences.isEnabled)
+                self.beginHandshake(cancellationOnly: self.cancellationOnly || !self.preferences.isEnabled)
             }
         }
     }
@@ -156,7 +163,7 @@ import PultUpdateProtocol
             awaitingSession = false
         }
         guard session == newSession, !handshakeAcknowledged else { return }
-        send(cancellationOnly || !preferences.isEnabled ? .cancel : .start)
+        send(relaunchOnly ? .relaunch : (cancellationOnly || !preferences.isEnabled ? .cancel : .start))
     }
 
     public func setAutomaticUpdatesEnabled(_ enabled: Bool) {
@@ -187,6 +194,25 @@ import PultUpdateProtocol
         }
     }
 
+    public func prepareForLaunchChange(_ completion: @escaping (Bool) -> Void) {
+        guard loginHandoff == nil, !terminationPending else { completion(false); return }
+        loginHandoff = completion
+        setAutomaticUpdatesEnabled(false)
+        if !helperRunning && !launching && !stopping {
+            relaunchOnly = true
+            launch(cancellationOnly: false)
+        }
+    }
+
+    public func cancelLaunchChange() {
+        send(.stop)
+        launchHandoffConfirmed = false
+        relaunchOnly = false
+        stopping = true
+        cancellationStarted = now()
+        policy.isEnabled = preferences.isEnabled
+    }
+
     public func checkForUpdates() {
         guard preferences.isEnabled else { return }
         restoredFailure = false
@@ -198,6 +224,12 @@ import PultUpdateProtocol
     public func tick() {
         guard !terminationPending else { return }
         if launching { return }
+        if recoverAfterHandoff && !helperRunning {
+            recoverAfterHandoff = false
+            stopping = false
+            launch(cancellationOnly: !preferences.isEnabled)
+            return
+        }
         if let handshakeStarted, !handshakeAcknowledged {
             if now() - handshakeStarted >= 10 {
                 awaitingSession = false
@@ -213,7 +245,10 @@ import PultUpdateProtocol
                 stopping = false
                 cancellationStarted = nil
                 lostHelper = false
-                if preferences.isEnabled { launch(cancellationOnly: false) }
+                if loginHandoff != nil {
+                    relaunchOnly = true
+                    launch(cancellationOnly: false)
+                } else if preferences.isEnabled { launch(cancellationOnly: false) }
             } else if let cancellationStarted, now() - cancellationStarted > 30 {
                 receive(.cancellationFailed)
             }
@@ -239,6 +274,14 @@ import PultUpdateProtocol
         lastResponse = now()
         switch state {
         case .hello: break
+        case .relaunching:
+            guard relaunchOnly, loginHandoff != nil else { return }
+            launchHandoffConfirmed = true
+            handshakeAcknowledged = true
+            handshakeStarted = nil
+            let callback = loginHandoff
+            loginHandoff = nil
+            callback?(true)
         case .cancelling:
             handshakeAcknowledged = true
             handshakeStarted = nil
@@ -270,6 +313,7 @@ import PultUpdateProtocol
             policy.reset()
             if !restoredFailure { preferences.status = "Установлена последняя версия" }
         case .error:
+            failLoginHandoff()
             ready = false
             policy.reset()
             if !restoredFailure { preferences.status = "Обновления недоступны; можно повторить проверку позже" }
@@ -278,12 +322,22 @@ import PultUpdateProtocol
             restoredFailure = true
             preferences.status = UpdateInstallationResult.failureMessage
         case .cancellationFailed:
+            failLoginHandoff()
             lostHelper = true
             stopping = false
             cancellationStarted = nil
             preferences.status = "Отмена не подтверждена; подготовленное обновление может установиться при выходе"
         case .stopped: break
         }
+    }
+
+    private func failLoginHandoff() {
+        let callback = loginHandoff
+        loginHandoff = nil
+        relaunchOnly = false
+        policy.isEnabled = preferences.isEnabled
+        callback?(false)
+        if callback != nil && preferences.isEnabled { recoverAfterHandoff = true }
     }
 
     public func prepareToTerminate() -> NSApplication.TerminateReply {
@@ -310,6 +364,6 @@ import PultUpdateProtocol
     public func applicationWillTerminate() {
         timer?.invalidate()
         timer = nil
-        if !exitingForUpdate && helperRunning { send(preferences.isEnabled ? .quit : .stop) }
+        if !exitingForUpdate && !launchHandoffConfirmed && helperRunning { send(preferences.isEnabled ? .quit : .stop) }
     }
 }

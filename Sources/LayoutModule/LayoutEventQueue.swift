@@ -150,6 +150,11 @@ public struct LayoutRetainedQueue<Event> {
         isPending = false
         return result
     }
+    public mutating func takeForEmergencyRelease() -> (recipient: LayoutActivation, events: [Event])? {
+        defer { cancel() }
+        guard isPending, let recipient else { return nil }
+        return (recipient, events)
+    }
     public mutating func cancel() {
         operation += 1
         recipient = nil

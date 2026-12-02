@@ -19,11 +19,16 @@ import PultUpdateProtocol
     var cancellationLaunches = 0
     var sessions: [UUID] = []
     var didLaunch: (() -> Void)?
+    var deferLaunch = false
+    var pendingLaunch: (() -> Void)?
     func launch(at url: URL, completion: @escaping (Bool) -> Void) {
         launches += 1
-        isRunning = succeeds
-        completion(succeeds)
-        if succeeds { didLaunch?() }
+        let finish = {
+            self.isRunning = self.succeeds
+            completion(self.succeeds)
+            if self.succeeds { self.didLaunch?() }
+        }
+        if deferLaunch { pendingLaunch = finish } else { finish() }
     }
     func send(_ command: UpdateCommand, session: UUID) {
         commands.append(command)
@@ -33,7 +38,7 @@ import PultUpdateProtocol
     func handshake(with controller: UpdateController) {
         didLaunch = { [weak controller, weak self] in
             controller?.receiveHello(UUID())
-            controller?.receive(self?.commands.last == .cancel ? .cancelling : .started)
+            if self?.commands.last != .relaunch { controller?.receive(self?.commands.last == .cancel ? .cancelling : .started) }
         }
     }
 }
@@ -48,6 +53,7 @@ import PultUpdateProtocol
 }
 
 @MainActor func updateChecks() throws {
+    try launchHandoffChecks()
     try updateHandshakeChecks()
     try updateShutdownChecks()
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -246,9 +252,9 @@ import PultUpdateProtocol
     expectEqual(launchResults, [true])
     check(!helperExited)
     launchReply?(false)
-    check(!helperExited, "failed launch keeps helper alive for retry")
+    check(helperExited, "failed bounded recovery exits without retry")
     failedResult.complete(installedExpectedVersion: false)
-    launchReply?(true)
+    expectEqual(launchResults.count, 1)
     check(helperExited && failedResult.finished)
     let restored = UpdateController(preferences: preferences, launcher: HelperSpy(), restoredFailure: true, hasOpenWindows: { false })
     restored.start()
@@ -316,6 +322,13 @@ import PultUpdateProtocol
     check(try run(["check-security", root.appendingPathComponent("build/Pult.app").path]) == 0, "built main retains library validation; isolated helper links Sparkle and has no sensitive API symbols")
     let unsafeApp = temporary.appendingPathComponent("Unsafe.app")
     try FileManager.default.copyItem(at: root.appendingPathComponent("build/Pult.app"), to: unsafeApp)
+    let unsafeInfoURL = unsafeApp.appendingPathComponent("Contents/Info.plist")
+    let originalInfo = try Data(contentsOf: unsafeInfoURL)
+    var testInfo = try require(try PropertyListSerialization.propertyList(from: originalInfo, format: nil) as? [String: Any])
+    testInfo["PULTLocalUpdateTesting"] = true
+    try PropertyListSerialization.data(fromPropertyList: testInfo, format: .xml, options: 0).write(to: unsafeInfoURL)
+    check(try run(["check-security", unsafeApp.path]) != 0, "release rejects the test idle bypass marker")
+    try originalInfo.write(to: unsafeInfoURL)
     let unsafeRights = temporary.appendingPathComponent("unsafe.entitlements")
     let baselineRights = try require(try PropertyListSerialization.propertyList(from: Data(contentsOf: root.appendingPathComponent("Resources/Pult.entitlements")), format: nil) as? [String: Any])
     func signFixture(_ rights: [String: Any]) throws {
@@ -436,7 +449,7 @@ import PultUpdateProtocol
             try Data().write(to: url)
         }
     }
-    for path in ["Contents/MacOS/Pult", "Contents/_CodeSignature/CodeResources", helperContents + "/Info.plist", helperContents + "/MacOS/PultUpdater", helperContents + "/_CodeSignature/CodeResources", helperContents + "/Resources/cancel-appcast.xml"] {
+    for path in ["Contents/Library/LaunchAgents/local.pult.agent.plist", "Contents/MacOS/Pult", "Contents/_CodeSignature/CodeResources", helperContents + "/Info.plist", helperContents + "/MacOS/PultUpdater", helperContents + "/_CodeSignature/CodeResources", helperContents + "/Resources/cancel-appcast.xml"] {
         let url = app.appendingPathComponent(path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: url)
@@ -597,5 +610,94 @@ import PultUpdateProtocol
     check(launcher.commands.isEmpty, "timed out host ignores late hello")
     check(preferences.status.contains("недоступны"))
     check(controller.prepareToTerminate() == .terminateNow)
+    controller.applicationWillTerminate()
+}
+
+@MainActor private func launchHandoffChecks() throws {
+    let delayedSuite = "PultDelayedHandoff." + UUID().uuidString
+    let delayedDefaults = try require(UserDefaults(suiteName: delayedSuite))
+    defer { delayedDefaults.removePersistentDomain(forName: delayedSuite) }
+    let delayedHelper = HelperSpy()
+    delayedHelper.deferLaunch = true
+    let delayed = UpdateController(preferences: UpdatePreferences(defaults: delayedDefaults), launcher: delayedHelper, hasOpenWindows: { false })
+    delayed.start()
+    delayed.prepareForLaunchChange { _ in }
+    delayedHelper.pendingLaunch?()
+    delayed.receiveHello(UUID())
+    check(delayedHelper.commands.last == .cancel, "asynchronous launch preserves cancellation intent")
+    delayed.applicationWillTerminate()
+    for enabled in [false, true] {
+        let suite = "PultLaunchHandoff." + UUID().uuidString
+        let defaults = try require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = UpdatePreferences(defaults: defaults)
+        preferences.isEnabled = enabled
+        let helper = HelperSpy()
+        let controller = UpdateController(preferences: preferences, launcher: helper, hasOpenWindows: { false })
+        helper.handshake(with: controller)
+        controller.start()
+        var result: Bool?
+        controller.prepareForLaunchChange { result = $0 }
+        if enabled {
+            check(result == nil && helper.commands.last == .stop)
+            controller.receiveHello(UUID())
+            check(helper.commands.last == .cancel)
+            controller.receive(.cancelling)
+            helper.isRunning = false
+            controller.tick()
+        }
+        check(helper.commands.last == .relaunch, "handoff uses no launch arguments")
+        check(result == nil, "process launch alone cannot authorize unregister")
+        controller.receive(.relaunching)
+        check(result == true)
+        let count = helper.commands.count
+        controller.applicationWillTerminate()
+        check(helper.commands.count == count, "confirmed handoff keeps relaunch helper alive")
+    }
+    let timeoutSuite = "PultHandoffAckTimeout." + UUID().uuidString
+    let timeoutDefaults = try require(UserDefaults(suiteName: timeoutSuite))
+    defer { timeoutDefaults.removePersistentDomain(forName: timeoutSuite) }
+    let timeoutPreferences = UpdatePreferences(defaults: timeoutDefaults)
+    timeoutPreferences.isEnabled = false
+    var clock: TimeInterval = 0
+    let timeoutHelper = HelperSpy()
+    let timeoutController = UpdateController(preferences: timeoutPreferences, launcher: timeoutHelper, now: { clock }, hasOpenWindows: { false })
+    timeoutHelper.handshake(with: timeoutController)
+    timeoutController.start()
+    var timeoutResult: Bool?
+    timeoutController.prepareForLaunchChange { timeoutResult = $0 }
+    var handshake = UpdateHelperHandshake(now: { clock })
+    check(handshake.receive(.relaunch))
+    clock = 10
+    timeoutController.tick()
+    check(timeoutResult == false)
+    check(timeoutHelper.commands.last == .stop)
+    let cancellation = try require(timeoutHelper.commands.last)
+    check(handshake.cancelsRelaunch(cancellation), "lost acknowledgement disarms helper")
+    check(timeoutController.prepareToTerminate() == .terminateNow)
+    timeoutController.applicationWillTerminate()
+    let quitting = try require(timeoutHelper.commands.last)
+    check(handshake.cancelsRelaunch(quitting), "ordinary quit after timeout cannot restart host")
+    check(handshake.cancelsRelaunch(.quit))
+    check(!handshake.cancelsRelaunch(.ping))
+    let suite = "PultFailedHandoff." + UUID().uuidString
+    let defaults = try require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = UpdatePreferences(defaults: defaults)
+    let helper = HelperSpy()
+    let controller = UpdateController(preferences: preferences, launcher: helper, hasOpenWindows: { false })
+    helper.handshake(with: controller)
+    controller.start()
+    var result: Bool?
+    controller.prepareForLaunchChange { result = $0 }
+    controller.receive(.cancellationFailed)
+    check(result == false)
+    check(controller.policy.isEnabled && preferences.isEnabled, "failed handoff restores update policy")
+    let count = helper.launches
+    controller.tick()
+    check(helper.launches == count, "wait for actual process death before recovery")
+    helper.isRunning = false
+    controller.tick()
+    check(helper.launches == count + 1 && helper.commands.last == .start, "failed handoff restores normal helper session")
     controller.applicationWillTerminate()
 }

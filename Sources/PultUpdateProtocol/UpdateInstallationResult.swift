@@ -22,10 +22,9 @@ import Foundation
         failed = !installedExpectedVersion
         guard relaunch else { finished = true; exit(); return }
         launchPending = true
-        launch(failed) { [weak self] running in
-            guard let self else { return }
+        launch(failed) { [weak self] _ in
+            guard let self, !self.finished else { return }
             self.launchPending = false
-            guard running else { return }
             self.finished = true
             self.exit()
         }

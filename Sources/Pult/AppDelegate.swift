@@ -10,7 +10,10 @@ import Carbon.HIToolbox
 import os
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var loginTimer: Timer?
+    private var interfaceStarted = false
     private var updates: UpdateController?
+    private let terminationReply = TerminationReplyGuard()
     private var recordingFailure: String?
     private var hotkeyRegistered = false
     private var stateItem: NSMenuItem?
@@ -49,6 +52,30 @@ import os
         })
         self.updates = updates
         updates.start()
+        LoginLaunchController.shared.canHandoff = { [weak self] in
+            guard let self else { return false }
+            return !UpdateController.hasOpenWindows(NSApp.windows, statusItemWindow: self.statusItem?.button?.window) &&
+                self.clipboard?.isHistoryOpen != true && self.screenshots?.isScreenshotOpen != true
+        }
+        LoginLaunchController.shared.prepareForChange = { [weak updates] completion in
+            guard let updates else { completion(false); return }
+            updates.prepareForLaunchChange(completion)
+        }
+        LoginLaunchController.shared.cancelChange = { [weak updates] in updates?.cancelLaunchChange() }
+        LoginLaunchController.shared.afterChange = { NSApp.terminate(nil) }
+        loginTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+            MainActor.assumeIsolated { LoginLaunchController.shared.retryPendingChange() }
+        }
+        if Bundle.main.object(forInfoDictionaryKey: "PULTLocalUpdateTesting") as? Bool == true {
+            startInterface()
+        } else {
+            LoginLaunchController.shared.bootstrap(installed: CommandLine.arguments.contains("--login-installed")) { [weak self] in self?.startInterface() }
+        }
+    }
+
+    private func startInterface() {
+        guard !interfaceStarted else { return }
+        interfaceStarted = true
         recordingObserver = NotificationCenter.default.addObserver(forName: .pultHotkeyRecordingChanged, object: nil, queue: .main) { [weak self] notification in
             let recording = notification.userInfo?["recording"] as? Bool ?? false
             MainActor.assumeIsolated {
@@ -133,11 +160,22 @@ import os
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if let updates {
-            return updates.prepareToTerminate(shutdown: .shared) { sender.reply(toApplicationShouldTerminate: true) }
+        layout?.beginTermination()
+        let reply = { [weak self] in self?.terminationReply.complete(); return }
+        let decision: NSApplication.TerminateReply
+        if let updates { decision = updates.prepareToTerminate(shutdown: .shared, reply: reply) }
+        else {
+            HistoryShutdown.shared.drain(completion: reply)
+            decision = .terminateLater
         }
-        HistoryShutdown.shared.drain { sender.reply(toApplicationShouldTerminate: true) }
-        return .terminateLater
+        if decision == .terminateLater {
+            terminationReply.arm {
+                Logger(subsystem: "local.pult", category: "shutdown").notice("termination reply")
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        if decision == .terminateCancel { layout?.cancelTermination() }
+        return decision
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -231,7 +269,7 @@ import os
         historyItem?.keyEquivalent = settings.clipboardHotkey.menuKeyEquivalent
         historyItem?.keyEquivalentModifierMask = settings.clipboardHotkey.menuModifierFlags
         pauseItem?.state = settings.recordingPaused ? .on : .off
-        loginItem?.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        loginItem?.state = LoginLaunchController.shared.isEnabled ? .on : .off
     }
 
     private func registerHotkey() {
@@ -267,6 +305,7 @@ import os
     }
 
     @objc private func showSettings() {
+        guard interfaceStarted else { return }
         openSettings()
     }
 
@@ -285,14 +324,7 @@ import os
     }
 
     @objc private func toggleLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
-            else { try SMAppService.mainApp.register() }
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "Не удалось изменить запуск при входе."
-            alert.runModal()
-        }
+        LoginLaunchController.shared.setEnabled(!LoginLaunchController.shared.isEnabled)
         updateMenu()
     }
 

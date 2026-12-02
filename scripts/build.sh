@@ -10,7 +10,8 @@ case "$APP" in
   *) echo "PULT_APP должен оканчиваться на .app" >&2; exit 2 ;;
 esac
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Library/LaunchAgents"
+cp "$ROOT/Resources/local.pult.agent.plist" "$APP/Contents/Library/LaunchAgents/local.pult.agent.plist"
 cp "$BIN/Pult" "$APP/Contents/MacOS/Pult"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 KEY_FILE="${PULT_SPARKLE_PUBLIC_KEY_FILE:-$ROOT/Resources/sparkle-public-ed-key.txt}"
