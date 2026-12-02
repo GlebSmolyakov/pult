@@ -42,6 +42,7 @@ public enum LayoutLogEvent: String, CaseIterable {
     case dictionaryAlternateUnknown = "boundary: skip other layout not a word"
     case convert = "boundary: convert"
     case convertByLetters = "convert by letters"
+    case convertByPairList = "convert by pair list"
     case released = "correction: released late"
     case applied = "correction: applied"
     case correctionApp = "correction: cancelled app changed"

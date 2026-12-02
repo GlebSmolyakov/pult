@@ -36,9 +36,11 @@ final class LayoutTokenFixture {
             let key = table.string(LayoutDecision.wordStrokes(word, table: table), in: source)
             let rule = vocabulary?.action(for: key)
             guard let candidate = LayoutDecision.candidate(word, current: source, table: table, rule: rule) else { continue }
-            reason = candidate.conversionReason(rule: rule, vocabulary: vocabulary, known: known)
-            guard reason != nil else { continue }
             var plan = LayoutCorrection(word: word, boundary: LayoutReplayStroke(stroke, text: table.string([stroke], in: source)), now: 0)
+            let decision = LayoutDecision.conversion(word, current: source, table: table, rule: rule, vocabulary: vocabulary, previousContext: state.previousWordContext(before: plan), known: known)
+            reason = decision.reason
+            plan.preserveWordSuffix(decision.suffix)
+            guard reason != nil else { continue }
             check(plan.release(now: 0.04))
             check(plan.perform(table: table, target: source.other, select: { self.language = source.other; return true }, send: { item in
                 if item.stroke.code == 51 { self.text.removeLast() }
@@ -46,7 +48,7 @@ final class LayoutTokenFixture {
                 return true
             }))
             state.correctionCompleted(plan, from: source, table: table)
-            if let input = input?.matching(candidate) {
+            if decision.suffix.isEmpty, let input = input?.matching(candidate) {
                 learning?.automatic(word: input.word, language: source, tokenLength: input.tokenLength, separated: input.separated)
             }
         }

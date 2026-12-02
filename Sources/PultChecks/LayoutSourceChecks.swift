@@ -58,6 +58,7 @@ private struct SourceTyping {
 }
 
 func layoutSourceChecks(table: LayoutTable) throws {
+    try layoutLeadingPunctuationChecks()
     let word = try require(table.strokes(for: "ВЩТУ", in: .russian))
     for cached: LayoutLanguage in [.english, .russian] {
         var typed = SourceTyping(cached)
@@ -394,6 +395,116 @@ private func layoutAfterReturnChecks(table: LayoutTable) throws {
             }
             expectEqual(visible, "а что ")
             expectEqual(replacements, 2)
+        }
+    }
+}
+
+private func layoutLeadingPunctuationChecks() throws {
+    for sourceID in ["com.apple.keylayout.Russian", "com.apple.keylayout.RussianWin"] {
+        let table = try LayoutTable(russianSourceID: sourceID)
+        for (code, english, russian): (UInt16, String, String) in [
+            (43, ",", "б"), (47, ".", "ю"), (41, ";", "ж"),
+            (39, "'", "э"), (33, "[", "х"), (30, "]", "ъ")
+        ] {
+            let stroke = LayoutStroke(code)
+            expectEqual(table.string([stroke], in: .english), english)
+            expectEqual(table.string([stroke], in: .russian), russian)
+            check(table.isLetter(stroke), sourceID)
+            check(!table.isBoundary(stroke), sourceID)
+            expectEqual(LayoutDecision.wordStrokes([stroke], table: table), [stroke])
+        }
+        expectEqual(table.string([LayoutStroke(50)], in: .russian), sourceID.hasSuffix("Win") ? "ё" : "]")
+        for (original, expected) in [("ghbdtn,", "привет,"), ("ghbdtn.", "привет."), ("ghbdtn...", "привет..."), ("k.,k.", "люблю"), ("rke,", "клуб")] {
+            let fixture = LayoutTokenFixture(table: table, language: .english)
+            fixture.known = { text, language in language == .russian && ["привет", "люблю", "клуб"].contains(text) }
+            try fixture.type(original + " ")
+            expectEqual(fixture.text, expected + " ")
+            try fixture.option()
+            expectEqual(fixture.text, original + " ")
+            try fixture.option()
+            expectEqual(fixture.text, expected + " ")
+        }
+        for released in [false, true] {
+            let keys = try require(table.strokes(for: "ghbdtn.", in: .english))
+            let decision = LayoutDecision.conversion(keys, current: .english, table: table, known: { text, language in text == "привет" && language == .russian })
+            check(decision.reason != nil)
+            var plan = LayoutCorrection(word: keys, boundary: LayoutReplayStroke(LayoutStroke(49), text: " "), now: 0)
+            plan.preserveWordSuffix(decision.suffix)
+            var state = LayoutTypingState()
+            for stroke in keys + [LayoutStroke(49)] { state.keyDown(stroke.code, flags: stroke.flags, table: table, language: .english) }
+            var visible = "ghbdtn."
+            if released {
+                check(plan.release(now: 0.06))
+                let next = try require(table.strokes(for: "x", in: .english)?.first)
+                plan.append(LayoutReplayStroke(next))
+                state.keyDown(next.code, flags: next.flags, table: table, language: .english)
+                visible += " x"
+            }
+            check(plan.perform(table: table, target: .russian, select: { true }, send: { item in
+                if item.stroke.code == 51 { visible.removeLast() }
+                else { visible += item.text ?? table.string([item.stroke], in: .russian) }
+                return true
+            }))
+            if !released { visible += " " }
+            expectEqual(visible, released ? "привет. ч" : "привет. ")
+            state.correctionCompleted(plan, from: .english, table: table)
+            expectEqual(state.manualReplacement(current: .russian, table: table)?.target, .english)
+        }
+        for prefix: [LayoutStroke] in [[], [LayoutStroke(49)], [LayoutStroke(36)]] {
+            let before = table.string(prefix, in: .english)
+            for cached in LayoutLanguage.allCases {
+                for (original, expected) in [(",tp", "без"), ("'nj", "это"), (";t", "же"), ("[jhjij", "хорошо")] {
+                    let keys = try require(table.strokes(for: original, in: .english))
+                    var typed = SourceTyping(cached)
+                    for stroke in prefix + keys {
+                        typed.key(try sourceEvent(stroke, text: table.string([stroke], in: .english)), table: table)
+                    }
+                    expectEqual(typed.language, .english)
+                    check(typed.state.word.strokes == keys, "leading letter retained: \(sourceID) \(original)")
+                    let replacement = try require(typed.state.manualReplacement(current: typed.language, table: table))
+                    var visible = before + original
+                    check(replacement.perform(table: table, select: { _ in true }, send: { stroke in
+                        expectEqual(stroke.code, 51)
+                        visible.removeLast()
+                        return true
+                    }, sendText: { _, text in visible += text; return true }))
+                    check(visible == before + expected, "manual: \(sourceID) \(original)")
+                    let word = try require(typed.key(try sourceEvent(LayoutStroke(49), text: " "), table: table))
+                    let candidate = LayoutDecision.candidate(word, current: typed.language, table: table)
+                    check(candidate?.shouldConvert { text, language in text == expected && language == .russian } == true, "automatic: \(sourceID) \(original)")
+                    var plan = LayoutCorrection(word: word, boundary: LayoutReplayStroke(LayoutStroke(49), text: " "), now: 0)
+                    check(plan.release(now: 0.04))
+                    visible = before + original + " "
+                    if candidate?.shouldConvert(known: { text, language in text == expected && language == .russian }) == true {
+                        check(plan.perform(table: table, target: .russian, select: { true }, send: { item in
+                            if item.stroke.code == 51 { visible.removeLast() }
+                            else { visible += item.text ?? table.string([item.stroke], in: .russian) }
+                            return true
+                        }))
+                    }
+                    check(visible == before + expected + " ", "automatic stream: \(sourceID) \(original)")
+                }
+            }
+        }
+        for punctuation in [",", "."] {
+            let end = try require(table.strokes(for: punctuation, in: .russian)?.first)
+            check(table.isBoundary(end), "Russian punctuation stays a boundary")
+            var state = LayoutTypingState()
+            let keys = try require(table.strokes(for: "ghbdtn", in: .english))
+            for stroke in keys { state.keyDown(stroke.code, flags: stroke.flags, table: table, language: .english) }
+            let word = try require(state.keyDown(end.code, flags: end.flags, table: table, language: .english, literal: punctuation))
+            expectEqual(word, keys)
+            let plan = LayoutCorrection(word: word, boundary: LayoutReplayStroke(end, text: punctuation), now: 0)
+            var visible = "ghbdtn"
+            check(plan.perform(table: table, target: .russian, select: { true }, send: { item in
+                if item.stroke.code == 51 { visible.removeLast() }
+                else { visible += item.text ?? table.string([item.stroke], in: .russian) }
+                return true
+            }))
+            visible += punctuation
+            expectEqual(visible, "привет" + punctuation)
+            state.correctionCompleted(plan, from: .english, table: table)
+            expectEqual(state.manualReplacement(current: .russian, table: table)?.tail.last?.text, punctuation)
         }
     }
 }

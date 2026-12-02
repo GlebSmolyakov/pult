@@ -427,11 +427,12 @@ public final class LayoutModule {
     }
     private func decide(id: UUID) {
         lock.lock()
-        guard let job = correction, job.id == id else { LayoutDiagnostics.emit(.correctionFailedStale); lock.unlock(); return }
+        guard let job = correction, job.id == id, let decisionTable = table else { LayoutDiagnostics.emit(.correctionFailedStale); lock.unlock(); return }
+        let previousContext = state.previousWordContext(before: job.plan)
         lock.unlock()
         var answers: [LayoutLanguage: Bool] = [:]
         let rule = LayoutDecision.rule(for: job.candidate.original, command: job.command, vocabulary: settings.layoutVocabulary)
-        let reason: LayoutCandidate.ConversionReason? = job.command ? (rule == .keep ? nil : .knownWord) : job.candidate.conversionReason(rule: rule, vocabulary: settings.layoutVocabulary) { [self] text, language in
+        let decision = job.command ? (reason: rule == .keep ? nil : LayoutCandidate.ConversionReason.knownWord, suffix: [LayoutReplayStroke]()) : LayoutDecision.conversion(job.plan.word, current: job.candidate.language, table: decisionTable, rule: rule, vocabulary: settings.layoutVocabulary, previousContext: previousContext) { [self] text, language in
             let known = dictionaryCache.known(text, language: language) {
                 guard let dictionary = dictionaries[language] else { return false }
                 return NSSpellChecker.shared.checkSpelling(of: text, startingAt: 0, language: dictionary, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
@@ -439,9 +440,13 @@ public final class LayoutModule {
             answers[language] = known
             return known
         }
+        let reason = decision.reason
         lock.lock(); defer { lock.unlock() }
-        guard let active = correction, active.id == id else { LayoutDiagnostics.emit(.correctionFailedStale); return }
+        guard var active = correction, active.id == id else { LayoutDiagnostics.emit(.correctionFailedStale); return }
         if let reason = correctionCancellation() { cancelPending(reason: reason); return }
+        active.plan.preserveWordSuffix(decision.suffix)
+        if !decision.suffix.isEmpty { active.learningInput = nil }
+        correction = active
         if reason == nil {
             if answers[active.candidate.language] == true { LayoutDiagnostics.emit(.dictionaryOriginalWord) }
             else if answers[active.candidate.language.other] == false { LayoutDiagnostics.emit(.dictionaryAlternateUnknown) }
@@ -450,7 +455,7 @@ public final class LayoutModule {
             if pending { finishPending() }
             return
         }
-        LayoutDiagnostics.emit(reason == .letters ? .convertByLetters : .convert)
+        LayoutDiagnostics.emit(reason == .pairList ? .convertByPairList : (reason == .letters ? .convertByLetters : .convert))
         if !pending { eventQueue.begin(target: target) }
         let operation = self.operation
         correction?.applying = true

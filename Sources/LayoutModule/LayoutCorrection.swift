@@ -3,15 +3,15 @@ import CoreGraphics
 import PultCore
 
 public struct LayoutCandidate {
-    public enum ConversionReason { case knownWord, letters }
+    public enum ConversionReason { case knownWord, letters, pairList }
     public let original: String
     public let alternate: String
     public let language: LayoutLanguage
     public static let singleLetterWords: [LayoutLanguage: Set<String>] = [.russian: ["а", "в", "и", "к", "о", "с", "у", "я"], .english: ["a", "i"]]
-    public func shouldConvert(rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, known: (String, LayoutLanguage) -> Bool) -> Bool {
-        conversionReason(rule: rule, vocabulary: vocabulary, known: known) != nil
+    public func shouldConvert(rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, previousContext: LayoutWordContext = .empty, known: (String, LayoutLanguage) -> Bool) -> Bool {
+        conversionReason(rule: rule, vocabulary: vocabulary, previousContext: previousContext, known: known) != nil
     }
-    public func conversionReason(rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, known: (String, LayoutLanguage) -> Bool) -> ConversionReason? {
+    public func conversionReason(rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, previousContext: LayoutWordContext = .empty, known: (String, LayoutLanguage) -> Bool) -> ConversionReason? {
         if let rule = rule ?? vocabulary?.action(for: original) { return rule == .convert ? .knownWord : nil }
         let digits = (original + alternate).utf8.contains { (48...57).contains($0) }
         func isKnown(_ text: String, _ language: LayoutLanguage) -> Bool {
@@ -23,7 +23,13 @@ public struct LayoutCandidate {
             return known(text, language)
         }
         let originalKnown = original.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) && isKnown(original, language)
-        guard !originalKnown else { return nil }
+        if originalKnown {
+            guard language == .english, previousContext.permitsPairConversion,
+                  !digits, vocabulary?.action(for: alternate) == nil,
+                  LayoutTerms.englishToRussianPairs[original.lowercased()] == alternate.lowercased(),
+                  isKnown(alternate, language.other) else { return nil }
+            return .pairList
+        }
         if isKnown(alternate, language.other) { return .knownWord }
         guard !digits, vocabulary?.action(for: alternate) == nil else { return nil }
         return LayoutLetters.shouldConvert(original: original, alternate: alternate, language: language) ? .letters : nil
@@ -70,12 +76,17 @@ public struct LayoutReplayStroke: Equatable {
 public struct LayoutCorrection {
     public let word: [LayoutStroke]
     public let boundary: LayoutReplayStroke
+    public private(set) var wordSuffix: [LayoutReplayStroke] = []
     public private(set) var tail: [LayoutReplayStroke] = []
     public private(set) var released = false
     public private(set) var cancelled = false
     public let deadline: TimeInterval
     public init(word: [LayoutStroke], boundary: LayoutReplayStroke, now: TimeInterval) {
         self.word = word; self.boundary = boundary; self.deadline = now + 0.04
+    }
+    public mutating func preserveWordSuffix(_ suffix: [LayoutReplayStroke]) {
+        guard suffix.count < word.count, Array(word.suffix(suffix.count)) == suffix.map(\.stroke) else { return }
+        wordSuffix = suffix
     }
     public mutating func release(now: TimeInterval) -> Bool {
         guard !released, !cancelled, now >= deadline else { return false }
@@ -95,9 +106,10 @@ public struct LayoutCorrection {
     @discardableResult public func perform(table: LayoutTable, target: LayoutLanguage, select: () -> Bool, send: (LayoutReplayStroke) -> Bool) -> Bool {
         guard !cancelled, !word.isEmpty, select() else { return false }
         for _ in 0..<deletionCount { if !send(LayoutReplayStroke(LayoutStroke(51))) { return false } }
-        for stroke in word {
+        for stroke in word.dropLast(wordSuffix.count) {
             if !send(LayoutReplayStroke(stroke, text: table.string([stroke], in: target))) { return false }
         }
+        for item in wordSuffix { if !send(item) { return false } }
         if released {
             for item in [boundary] + tail {
                 if !send(item.rendered(table: table, target: target)) { return false }

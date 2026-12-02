@@ -1,6 +1,10 @@
 import Foundation
 
 public enum LayoutTerms {
+    public static let englishToRussianPairs: [String: String] = [
+        "vs": "мы", ",s": "бы", "pf": "за", "bp": "из", "b[": "их",
+        ";t": "же", "tot": "еще", "j,": "об", "dc.": "всю", ",fu": "баг"
+    ]
     public static let words: Set<String> = [
         "2fa", "b2b", "b2c", "b2g", "c2c", "d2c", "p2p", "mp3", "mp4", "h264", "h265",
         "s3", "ec2", "k8s", "i18n", "l10n", "a11y", "2d", "3d", "4k", "8k", "3g", "4g", "5g",

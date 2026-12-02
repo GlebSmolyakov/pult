@@ -9,6 +9,11 @@ public enum LayoutLanguage: String, CaseIterable {
     public var dictionary: String { self == .russian ? "ru" : "en" }
 }
 
+public enum LayoutWordContext: Equatable {
+    case empty, language(LayoutLanguage), unknown
+    var permitsPairConversion: Bool { self == .empty || self == .language(.russian) }
+}
+
 public struct LayoutStroke: Equatable {
     public let code: UInt16
     public let shift: Bool
@@ -36,12 +41,13 @@ public final class LayoutTable {
     private var reverse: [LayoutLanguage: [String: LayoutStroke]] = [:]
     private var characters: [LayoutLanguage: [LayoutStrokeKey: String]] = [:]
     private struct LayoutStrokeKey: Hashable { let code: UInt16; let shift: Bool; var capsLock = false }
-    public init() throws {
+    public init(russianSourceID: String = LayoutLanguage.russian.rawValue) throws {
         for language in LayoutLanguage.allCases {
-            let filter = [kTISPropertyInputSourceID as String: language.rawValue] as CFDictionary
+            let sourceID = language == .russian ? russianSourceID : language.rawValue
+            let filter = [kTISPropertyInputSourceID as String: sourceID] as CFDictionary
             let list = TISCreateInputSourceList(filter, true).takeRetainedValue() as! [TISInputSource]
             guard let source = list.first, let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
-                throw NSError(domain: "LayoutModule", code: 1, userInfo: [NSLocalizedDescriptionKey: "Нет раскладки \(language.rawValue)"])
+                throw NSError(domain: "LayoutModule", code: 1, userInfo: [NSLocalizedDescriptionKey: "Нет раскладки \(sourceID)"])
             }
             sources[language] = source
             let data = Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue()
@@ -124,10 +130,11 @@ public final class LayoutTable {
         event.keyboardGetUnicodeString(maxStringLength: units.count, actualStringLength: &count, unicodeString: &units)
         guard count > 0, count <= units.count else { return nil }
         let text = String(decoding: units.prefix(count), as: UTF16.self)
-        guard text.count == 1, text.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) }) else { return nil }
+        guard text.count == 1 else { return nil }
         let code = event.getIntegerValueField(.keyboardEventKeycode)
         guard code >= 0, code < 128 else { return nil }
         let stroke = LayoutStroke(UInt16(code), flags: event.flags)
+        guard isLetter(stroke) else { return nil }
         let matches = LayoutLanguage.allCases.filter { string([stroke], in: $0) == text }
         return matches.count == 1 ? matches.first : nil
     }
@@ -219,6 +226,18 @@ public final class LayoutCurrentSource: @unchecked Sendable {
 }
 
 public enum LayoutDecision {
+    public static func conversion(_ strokes: [LayoutStroke], current: LayoutLanguage, table: LayoutTable, rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, previousContext: LayoutWordContext = .empty, known: (String, LayoutLanguage) -> Bool) -> (reason: LayoutCandidate.ConversionReason?, suffix: [LayoutReplayStroke]) {
+        guard let candidate = candidate(strokes, current: current, table: table, rule: rule) else { return (nil, []) }
+        let reason = candidate.conversionReason(rule: rule, vocabulary: vocabulary, previousContext: previousContext, known: known)
+        guard current == .english, rule == nil, vocabulary?.action(for: candidate.original) == nil,
+              reason == nil || reason == .letters else { return (reason, []) }
+        let suffix = Array(strokes.reversed().prefix { [",", "."].contains(table.string([$0], in: current)) }.reversed())
+        guard !suffix.isEmpty, suffix.count < strokes.count, !known(candidate.original, current),
+              let prefix = self.candidate(Array(strokes.dropLast(suffix.count)), current: current, table: table),
+              let prefixReason = prefix.conversionReason(vocabulary: vocabulary, previousContext: previousContext, known: known),
+              prefixReason != .letters else { return (reason, []) }
+        return (prefixReason, suffix.map { LayoutReplayStroke($0, text: table.string([$0], in: current)) })
+    }
     public static func wordStrokes(_ strokes: [LayoutStroke], table: LayoutTable) -> [LayoutStroke] {
         Array(strokes.filter { !$0.keepsQuote }.drop(while: { table.isBoundary($0) }))
     }
