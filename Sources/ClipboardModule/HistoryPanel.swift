@@ -139,6 +139,20 @@ private final class PreviewRequests: @unchecked Sendable {
 
 @MainActor private final class HistoryTable: NSTableView {
     var contextMenu: ((Int) -> NSMenu?)?
+    var updateHover: (() -> Void)?
+    private var tracking: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+        updateHover?()
+    }
+    override func mouseEntered(with event: NSEvent) { updateHover?() }
+    override func mouseExited(with event: NSEvent) { updateHover?() }
+    override func mouseMoved(with event: NSEvent) { updateHover?() }
+    override func layout() { super.layout(); updateHover?() }
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = row(at: convert(event.locationInWindow, from: nil))
         guard row >= 0 else { return nil }
@@ -270,8 +284,7 @@ private final class PreviewRequests: @unchecked Sendable {
     weak var table: NSTableView?
     var index = 0
     var active = true { didSet { updateStyle() } }
-    var hovered = false { didSet { updateStyle() } }
-    private var tracking: NSTrackingArea?
+    var hovered = false { didSet { if oldValue != hovered { updateStyle() } } }
     override var isSelected: Bool { didSet { updateStyle() } }
     override var allowsVibrancy: Bool { false }
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
@@ -288,15 +301,9 @@ private final class PreviewRequests: @unchecked Sendable {
     }
     override func didAddSubview(_ subview: NSView) { super.didAddSubview(subview); updateStyle() }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateStyle() }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
-        addTrackingArea(area)
-        tracking = area
+    func updateButtonHover(at location: NSPoint?) {
+        for cell in subviews.compactMap({ $0 as? HistoryCell }) { cell.restore.updateHover(at: location) }
     }
-    override func mouseEntered(with event: NSEvent) { hovered = true }
-    override func mouseExited(with event: NSEvent) { hovered = false }
     override func draw(_ dirtyRect: NSRect) {
         drawBackground(in: dirtyRect)
         if isSelected || hovered {
@@ -362,18 +369,11 @@ private final class PreviewRequests: @unchecked Sendable {
 
 @MainActor private final class RestorePinButton: HistoryButton {
     var foreground: NSColor = .labelColor { didSet { needsDisplay = true } }
-    private var hovered = false { didSet { needsDisplay = true } }
-    private var tracking: NSTrackingArea?
+    private var hovered = false { didSet { if oldValue != hovered { needsDisplay = true } } }
     override var intrinsicContentSize: NSSize { NSSize(width: (title as NSString).size(withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 11)]).width + 16, height: 24) }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
-        addTrackingArea(area)
-        tracking = area
+    func updateHover(at location: NSPoint?) {
+        hovered = location.map { !isHiddenOrHasHiddenAncestor && visibleRect.contains(convert($0, from: nil)) } ?? false
     }
-    override func mouseEntered(with event: NSEvent) { hovered = true }
-    override func mouseExited(with event: NSEvent) { hovered = false }
     override func draw(_ dirtyRect: NSRect) {
         foreground.withAlphaComponent(hovered || isHighlighted ? 0.22 : 0.1).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 12, yRadius: 12).fill()
@@ -429,7 +429,8 @@ private final class PreviewRequests: @unchecked Sendable {
     private let appearanceButton = HistoryButton()
     private var screenshotDepth = 0
     var activeForRendering = true { didSet { updateRowActivity() } }
-    var hoveredRowForRendering: Int? { didSet { updateRowActivity() } }
+    var hoveredRowForRendering: Int? { didSet { pointerLocationForRendering = nil; updateRowActivity() } }
+    private var pointerLocationForRendering: (() -> NSPoint?)?
     var screenshotInProgress: Bool { screenshotDepth > 0 }
     private let paste: ([HistorySelection], Bool) -> Void
     private let copySelection: ([HistorySelection]) -> Void
@@ -494,6 +495,7 @@ private final class PreviewRequests: @unchecked Sendable {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
+        acceptsMouseMovedEvents = true
         let content = HistoryContent()
         contentView = content
         contentWidth = content.widthAnchor.constraint(equalToConstant: 880)
@@ -553,6 +555,7 @@ private final class PreviewRequests: @unchecked Sendable {
         table.target = self
         table.doubleAction = #selector(clicked)
         table.contextMenu = { [weak self] row in self?.menu(row: row) }
+        table.updateHover = { [weak self] in self?.updateRowHover() }
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         let scroll = NSScrollView()
         scroll.drawsBackground = false
@@ -562,6 +565,8 @@ private final class PreviewRequests: @unchecked Sendable {
         scroll.contentInsets = .init()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(updateRowHover), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         divider.identifier = NSUserInterfaceItemIdentifier("historyVerticalDivider")
         insertButton.cell = AccentButtonCell(textCell: insertButton.title)
         insertButton.setButtonType(.momentaryPushIn)
@@ -695,8 +700,34 @@ private final class PreviewRequests: @unchecked Sendable {
         table.enumerateAvailableRowViews { [self] view, index in
             guard let row = view as? HistoryRow else { return }
             row.active = rendersOffscreen ? activeForRendering : isKeyWindow
-            if rendersOffscreen { row.hovered = hoveredRowForRendering == index }
             row.updateStyle()
+        }
+        updateRowHover()
+    }
+
+    func setPointerLocationProviderForRendering(_ provider: @escaping () -> NSPoint?, active: Bool) {
+        pointerLocationForRendering = provider
+        activeForRendering = active
+    }
+
+    @objc private func updateRowHover() {
+        let location: NSPoint?
+        if rendersOffscreen {
+            location = activeForRendering ? pointerLocationForRendering?() : nil
+        } else {
+            location = isVisible && isKeyWindow ? convertPoint(fromScreen: NSEvent.mouseLocation) : nil
+        }
+        let hoveredIndex = location.flatMap { location -> Int? in
+            let point = table.convert(location, from: nil)
+            guard table.visibleRect.contains(point) else { return nil }
+            let index = table.row(at: point)
+            return rows.indices.contains(index) ? index : nil
+        }
+        table.enumerateAvailableRowViews { [self] view, index in
+            guard let row = view as? HistoryRow else { return }
+            row.index = index
+            row.hovered = rendersOffscreen && pointerLocationForRendering == nil ? activeForRendering && hoveredRowForRendering == index : hoveredIndex == index
+            row.updateButtonHover(at: row.hovered ? location : nil)
         }
     }
 
@@ -825,6 +856,7 @@ private final class PreviewRequests: @unchecked Sendable {
         secretTimer = nil
         _ = previewRequests.next()
         super.orderOut(sender)
+        updateRowHover()
         model.endPresentation()
     }
     override func close() { orderOut(nil); super.close() }
@@ -946,8 +978,17 @@ private final class PreviewRequests: @unchecked Sendable {
         view.table = tableView
         view.index = row
         view.active = rendersOffscreen ? activeForRendering : isKeyWindow
-        view.hovered = rendersOffscreen && hoveredRowForRendering == row
+        view.hovered = rendersOffscreen && pointerLocationForRendering == nil && activeForRendering && hoveredRowForRendering == row
         return view
+    }
+    func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
+        (rowView as? HistoryRow)?.active = rendersOffscreen ? activeForRendering : isKeyWindow
+        updateRowHover()
+    }
+    func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) {
+        guard let view = rowView as? HistoryRow else { return }
+        view.hovered = false
+        view.updateButtonHover(at: nil)
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !refreshing else { return }

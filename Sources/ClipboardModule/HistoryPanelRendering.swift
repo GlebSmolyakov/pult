@@ -38,6 +38,9 @@ public func historyPanelSize(visibleFrame: CGRect) -> CGSize {
         panel.activeForRendering = active
         panel.hoveredRowForRendering = hoveredRow
     }
+    public func setPointerLocationProvider(_ provider: @escaping () -> NSPoint?, active: Bool = true) {
+        panel.setPointerLocationProviderForRendering(provider, active: active)
+    }
     public func resignKeyForRendering() { panel.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: panel)) }
     public func search(_ query: String) { panel.setSearchQuery(query) }
     public func selectTab(_ tab: HistoryTab) { panel.selectTab(tab) }

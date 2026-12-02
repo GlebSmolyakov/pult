@@ -5,6 +5,7 @@ import PultSettingsUI
 
 @MainActor func historyInteractionChecks() throws {
     _ = NSApplication.shared
+    try historyScrollHoverChecks()
     let suite = "local.pult.history-interaction.\(UUID().uuidString)"
     let defaults = try require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
