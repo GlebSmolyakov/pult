@@ -127,6 +127,7 @@ public struct LayoutBoundaryDiagnostic {
 }
 
 public struct LayoutDiagnostics {
+    private static let queue = DispatchQueue(label: "Pult layout diagnostics", qos: .utility)
     private static let logger = Logger(subsystem: "local.pult", category: "layout")
     private var inactive: LayoutLogEvent?
     private var emptyReason: LayoutEmptyWordReason = .initial
@@ -168,13 +169,38 @@ public struct LayoutDiagnostics {
         logger.notice("\(diagnostic.message, privacy: .public)")
     }
     public static func emitLearning(_ event: LayoutLearningEvent) {
-        logger.notice("\(event.rawValue, privacy: .public)")
+        queue.async { logger.notice("\(event.rawValue, privacy: .public)") }
     }
     public static func emit(_ event: LayoutLogEvent) {
-        logger.notice("\(event.rawValue, privacy: .public)")
+        queue.async { logger.notice("\(event.rawValue, privacy: .public)") }
     }
     public static func emitOutcome(_ event: LayoutLogEvent, counts: LayoutReplayCounts, bundleID: String?) {
-        logger.notice("\(event.rawValue, privacy: .public) deletions=\(counts.deletions, privacy: .public) characters=\(counts.characters, privacy: .public) bundle=\(bundleID ?? "unknown", privacy: .public)")
+        queue.async { logger.notice("\(event.rawValue, privacy: .public) deletions=\(counts.deletions, privacy: .public) characters=\(counts.characters, privacy: .public) bundle=\(bundleID ?? "unknown", privacy: .public)") }
+    }
+    public static func emitSlowTap(milliseconds: Int, type: CGEventType) {
+        queue.async { logger.notice("\(slowTapMessage(milliseconds: milliseconds, type: type), privacy: .public)") }
+    }
+    public static func slowTapMessage(milliseconds: Int, type: CGEventType) -> String {
+        let name: String
+        switch type {
+        case .keyDown: name = "keyDown"
+        case .keyUp: name = "keyUp"
+        case .flagsChanged: name = "flagsChanged"
+        case .leftMouseDown: name = "leftMouseDown"
+        case .rightMouseDown: name = "rightMouseDown"
+        case .otherMouseDown: name = "otherMouseDown"
+        case .leftMouseDragged: name = "leftMouseDragged"
+        case .rightMouseDragged: name = "rightMouseDragged"
+        case .otherMouseDragged: name = "otherMouseDragged"
+        case .leftMouseUp: name = "leftMouseUp"
+        case .rightMouseUp: name = "rightMouseUp"
+        case .otherMouseUp: name = "otherMouseUp"
+        case .scrollWheel: name = "scrollWheel"
+        case .tapDisabledByTimeout: name = "tapDisabledByTimeout"
+        case .tapDisabledByUserInput: name = "tapDisabledByUserInput"
+        default: name = String(type.rawValue)
+        }
+        return "slow tap \(milliseconds) ms \(name)"
     }
     public mutating func updateInactive(_ reason: LayoutLogEvent?, report: (LayoutLogEvent) -> Void = Self.emit) {
         guard inactive != reason else { return }
@@ -247,5 +273,22 @@ public enum LayoutReplayFailure: String, CaseIterable {
         case .correctionLayout: return .layout
         default: return .stale
         }
+    }
+}
+
+public final class LayoutTapLatency {
+    public let now: () -> TimeInterval
+    private let report: (Int, CGEventType) -> Void
+    private var lastReport: TimeInterval?
+    public init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, report: @escaping (Int, CGEventType) -> Void = LayoutDiagnostics.emitSlowTap) {
+        self.now = now
+        self.report = report
+    }
+    public func finish(type: CGEventType, started: TimeInterval) {
+        let ended = now()
+        let elapsed = ended - started
+        guard elapsed > 0.020, lastReport.map({ ended - $0 >= 1 }) ?? true else { return }
+        lastReport = ended
+        report(Int(elapsed * 1000), type)
     }
 }

@@ -44,9 +44,11 @@ public final class LayoutSelection {
     private let now: () -> TimeInterval
     private let read: Reader
     private let report: (LayoutLogEvent) -> Void
+    private let synchronize: (() -> Void) -> Void
     private var finished = false
-    public init(board: LayoutPasteboard, quiet: QuietPasteboard = .shared, historyHook: ClipboardHistoryHook = .shared, later: @escaping (Double, @escaping () -> Void) -> Void = { delay, body in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: body) }, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, read: Reader? = nil, report: @escaping (LayoutLogEvent) -> Void = LayoutDiagnostics.emit) {
+    public init(board: LayoutPasteboard, quiet: QuietPasteboard = .shared, historyHook: ClipboardHistoryHook = .shared, later: @escaping (Double, @escaping () -> Void) -> Void = { delay, body in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: body) }, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, read: Reader? = nil, report: @escaping (LayoutLogEvent) -> Void = LayoutDiagnostics.emit, synchronize: @escaping (() -> Void) -> Void = { $0() }) {
         self.report = report
+        self.synchronize = synchronize
         self.historyHook = historyHook
         self.board = board; self.quiet = quiet; self.later = later; self.now = now
         self.read = read ?? { work, done in
@@ -118,17 +120,19 @@ public final class LayoutSelection {
                 guard board.count == copied else { finish(.selectionClipboard); return }
                 guard let items, let text = Self.selectedText(items) else { finish(.selectionText); return }
                 let converted = transform(text)
-                guard valid() else { finish(.selectionContext); return }
-                guard board.count == copied else { finish(.selectionClipboard); return }
-                let success = board.writeText(converted)
-                let written = board.count
-                quiet.record(written)
-                guard success else { finish(.selectionWrite); return }
-                guard valid() else { finish(.selectionContext); return }
-                guard board.count == written else { finish(.selectionClipboard); return }
-                guard send(9) else { finish(.selectionSend); return }
-                pasted()
-                finish(.converted)
+                synchronize {
+                    guard valid() else { finish(.selectionContext); return }
+                    guard board.count == copied else { finish(.selectionClipboard); return }
+                    let success = board.writeText(converted)
+                    let written = board.count
+                    quiet.record(written)
+                    guard success else { finish(.selectionWrite); return }
+                    guard valid() else { finish(.selectionContext); return }
+                    guard board.count == written else { finish(.selectionClipboard); return }
+                    guard send(9) else { finish(.selectionSend); return }
+                    pasted()
+                    finish(.converted)
+                }
             }
         }
     }

@@ -147,9 +147,15 @@ public final class LayoutTable {
         guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
         return LayoutLanguage(rawValue: Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String)
     }
+    public func prepareSelection(_ language: LayoutLanguage) -> (() -> Bool)? {
+        guard Thread.isMainThread, let source = sources[language] else { return nil }
+        return {
+            guard Thread.isMainThread else { return false }
+            return LayoutCurrentSource.shared.select(language) { TISSelectInputSource(source) == noErr }
+        }
+    }
     @discardableResult public func select(_ language: LayoutLanguage) -> Bool {
-        guard Thread.isMainThread, let source = sources[language] else { return false }
-        return LayoutCurrentSource.shared.select(language) { TISSelectInputSource(source) == noErr }
+        prepareSelection(language)?() ?? false
     }
 }
 

@@ -14,7 +14,9 @@ public final class LayoutModule {
     public var onStatusChange: (() -> Void)?
     private let hotkeys: HotkeyCenter
     private let settings: PultSettings
-    private let lock = NSRecursiveLock()
+    private let lock = LayoutTapLock()
+    private let tapInput: LayoutTapInput
+    private var inputContext = false
     private var table: LayoutTable?
     private var tap: CFMachPort?
     private var tapLoop: CFRunLoop?
@@ -64,7 +66,15 @@ public final class LayoutModule {
     private var stopped = false
     private var retainedQueue = LayoutRetainedQueue<CGEvent>()
     private var activationGate = LayoutActivationGate()
-    public init(settings: PultSettings = .shared, hotkeys: HotkeyCenter = .shared) { self.settings = settings; self.hotkeys = hotkeys }
+    public init(settings: PultSettings = .shared, hotkeys: HotkeyCenter = .shared) {
+        self.settings = settings; self.hotkeys = hotkeys
+        tapInput = LayoutTapInput(lock: lock)
+        lock.beforeLock = { if Thread.isMainThread { _ = LayoutTable.current() } }
+        lock.stateIsActive = { [weak self] in self?.hasMouseState ?? false }
+    }
+    private var hasMouseState: Bool {
+        inputContext || !state.strokes.isEmpty || state.overflowed || !state.word.strokes.isEmpty || state.word.blocked || state.word.undo != nil || busy || selection != nil || manualApplying || retainedQueue.isPending || activationGate.waiting
+    }
     public var status: String? {
         lock.lock(); defer { lock.unlock() }
         if let failure { return failure }
@@ -136,8 +146,8 @@ public final class LayoutModule {
         updateInactive()
     }
     private func refreshSource() {
-        lock.lock(); defer { lock.unlock() }
         let language = LayoutTable.sourceChanged()
+        lock.lock(); defer { lock.unlock() }
         if expectedSource != nil && language == expectedSource { expectedSource = nil; currentLanguage = language }
         else {
             let awaitingOwnSource = expectedSource != nil
@@ -152,7 +162,7 @@ public final class LayoutModule {
         hotkeyOK = hotkeys.register(id: "layout.case", combo: settings.layoutCaseHotkey) { [weak self] in
             guard let self else { return }
             self.lock.lock(); defer { self.lock.unlock() }
-            guard !self.busy, !self.recording, !IsSecureEventInputEnabled(), LayoutTable.current() != nil else { return }
+            guard !self.busy, !self.recording, !IsSecureEventInputEnabled(), LayoutCurrentSource.shared.value != nil else { return }
             self.invalidate()
             self.beginSelection(changeCase: true)
         }
@@ -163,7 +173,7 @@ public final class LayoutModule {
         if recording { reason = .recording }
         else if IsSecureEventInputEnabled() { reason = .secure }
         else if table == nil { reason = .noTable }
-        else if LayoutTable.current() == nil { reason = .unknownLayout }
+        else if LayoutCurrentSource.shared.value == nil { reason = .unknownLayout }
         else if dictionaries.count != 2 { reason = .noDictionaries }
         else { reason = nil }
         diagnostics.updateInactive(reason)
@@ -190,20 +200,21 @@ public final class LayoutModule {
         let previousState = state
         let previousDiagnostics = diagnostics
         cancelPending(reason: .correctionStale)
-        if preserveState, target.pid == original.pid, LayoutTable.current() == currentLanguage,
+        if preserveState, target.pid == original.pid, LayoutCurrentSource.shared.value == currentLanguage,
            !stopped, !recording, !IsSecureEventInputEnabled() { state = previousState; diagnostics = previousDiagnostics }
         LayoutDiagnostics.emit(.watchdog)
     }
 
     private func createTap() {
+        let permitted = AXIsProcessTrusted() && CGPreflightListenEventAccess()
         lock.lock(); defer { lock.unlock() }
         guard !stopped else { return }
         if let tap {
-            if !AXIsProcessTrusted() || !CGPreflightListenEventAccess() || !CGEvent.tapIsEnabled(tap: tap) { recoverTap(tap) }
+            if !permitted || !CGEvent.tapIsEnabled(tap: tap) { recoverTap(tap) }
             return
         }
         guard thread == nil else { return }
-        guard AXIsProcessTrusted(), CGPreflightListenEventAccess() else {
+        guard permitted else {
             LayoutDiagnostics.emit(.tapPermission)
             failure = "Раскладка: нужны Универсальный доступ и Мониторинг ввода"; onStatusChange?(); return
         }
@@ -242,7 +253,11 @@ public final class LayoutModule {
         thread.start()
     }
     private func receive(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
-        lock.lock(); defer { lock.unlock() }
+        tapInput.receive(type: type, passthrough: Unmanaged.passUnretained(event)) {
+            receiveLocked(type, event)
+        }
+    }
+    private func receiveLocked(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             LayoutDiagnostics.emit(type == .tapDisabledByTimeout ? .tapTimeout : .tapUser)
             if pending { cancelPending() }
@@ -251,6 +266,9 @@ public final class LayoutModule {
             return Unmanaged.passUnretained(event)
         }
         if Self.isOwnEvent(event) { return Unmanaged.passUnretained(event) }
+        let mouseReset = LayoutMouseGesture.cancelsPending(type) && hasMouseState
+        let before = generation
+        defer { if mouseReset, generation != before { LayoutDiagnostics.emit(.click) } }
         updateInactive()
         if IsSecureEventInputEnabled() {
             retainedQueue.cancel()
@@ -279,7 +297,7 @@ public final class LayoutModule {
             option.reset()
         }
         if let reason = correctionCancellation() { cancelPending(reason: reason) }
-        if pending && (eventQueue.target != target || LayoutTable.current() != currentLanguage) { invalidate() }
+        if pending && (eventQueue.target != target || LayoutCurrentSource.shared.value != currentLanguage) { invalidate() }
         guard admitActivation(event, interrupted: generation != admissionGeneration) else { return Unmanaged.passUnretained(event) }
         if retainForReplay(event) { return nil }
         if pending {
@@ -296,7 +314,7 @@ public final class LayoutModule {
         guard !recording else { invalidate(); return true }
         guard !IsSecureEventInputEnabled() else { invalidate(); diagnostics.reset(.secure); return true }
         guard let table else { invalidate(); return true }
-        guard let language = LayoutTable.current(for: event, table: table) else {
+        guard let language = LayoutCurrentSource.shared.observeTyping(event, table: table) else {
             invalidate()
             diagnostics.droppedUnknownLanguage(keyDown: type == .keyDown)
             return true
@@ -309,6 +327,7 @@ public final class LayoutModule {
             currentLanguage = language; currentPID = pid
         }
         let flags = event.flags
+        if type == .keyDown || type == .flagsChanged { inputContext = true }
         if type == .flagsChanged {
             state.modifiersChanged(flags)
             if flags.contains(.maskSecondaryFn) { diagnostics.reset(.function) }
@@ -324,7 +343,7 @@ public final class LayoutModule {
         }
         if type == .keyUp { return true }
         option.cancel()
-        guard type == .keyDown else { invalidate(reason: .click); return true }
+        guard type == .keyDown else { invalidate(); return true }
         let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let stroke = LayoutStroke(code, flags: flags).preservingQuote(table: table, language: language, enabled: keepQuotes, literal: literal)
         if flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty, state.maySubstitute(stroke) {
@@ -468,31 +487,46 @@ public final class LayoutModule {
         if IsSecureEventInputEnabled() { return .secure }
         if token != generation { return .generation }
         if stopped { return .stale }
-        if LayoutTable.current() != language { return .layout }
+        if LayoutCurrentSource.shared.value != language { return .layout }
         return nil
+    }
+    private func selectInputSource(_ language: LayoutLanguage, table: LayoutTable, token: Int, pid: Int32?, source: LayoutLanguage, valid: () -> Bool) -> LayoutReplayFailure? {
+        let previous = currentLanguage
+        var failure: LayoutReplayFailure?
+        let selected = lock.performPrepared(prepare: { table.prepareSelection(language) }, valid: {
+            failure = replayFailure(token: token, pid: pid, language: source)
+            if failure == nil, !valid() { failure = .stale }
+            return failure == nil
+        }, perform: { select in
+            guard let select else { return false }
+            expectedSource = language
+            currentLanguage = language
+            return select()
+        })
+        guard let selected else { return failure ?? .stale }
+        guard token == generation else { return .generation }
+        guard selected else { expectedSource = nil; currentLanguage = previous; return .select }
+        return replayFailure(token: token, pid: pid, language: language)
     }
     private func replaceCorrection(_ job: PendingCorrection) -> LayoutReplayFailure? {
         guard let table else { return .layout }
         var failure: LayoutReplayFailure?
         let language = job.candidate.language.other
-        lock.unlock()
-        defer { lock.lock() }
-        let replaced = job.plan.perform(table: table, target: language, select: {
+        let replaced = lock.unlocked { job.plan.perform(table: table, target: language, select: {
             lock.lock(); defer { lock.unlock() }
             failure = replayFailure(token: job.token, pid: job.pid, language: job.candidate.language)
             guard failure == nil else { return false }
-            expectedSource = language
-            guard table.select(language) else { expectedSource = nil; failure = .select; return false }
-            currentLanguage = language
-            return true
+            failure = selectInputSource(language, table: table, token: job.token, pid: job.pid, source: job.candidate.language, valid: { correction?.id == job.id && correction?.applying == true && pending })
+            return failure == nil
         }, send: { item in
             lock.lock(); defer { lock.unlock() }
             failure = replayFailure(token: job.token, pid: job.pid, language: language)
+            if failure == nil, correction?.id != job.id || correction?.applying != true || !pending { failure = .stale }
             guard failure == nil else { return false }
             let sent = send(item.stroke.code, flags: item.stroke.flags, text: item.text, pid: job.pid)
             if !sent { failure = replayFailure(token: job.token, pid: job.pid, language: language) ?? .send }
             return sent
-        })
+        }) }
         return replaced ? nil : (failure ?? .stale)
     }
     private func known(_ text: String, language: LayoutLanguage) -> Bool {
@@ -554,19 +588,16 @@ public final class LayoutModule {
         guard let table else { return .layout }
         let token = generation
         var failure: LayoutReplayFailure?
-        lock.unlock()
-        defer { lock.lock() }
-        let replaced = replacement.perform(table: table, select: { language in
+        let replaced = lock.unlocked { replacement.perform(table: table, select: { language in
             lock.lock(); defer { lock.unlock() }
             failure = replayFailure(token: token, pid: pid, language: source)
             guard failure == nil else { return false }
-            expectedSource = language
-            guard table.select(language) else { expectedSource = nil; failure = .select; return false }
-            currentLanguage = language
-            return true
+            failure = selectInputSource(language, table: table, token: token, pid: pid, source: source, valid: { manualApplying && pending })
+            return failure == nil
         }, send: { stroke in
             lock.lock(); defer { lock.unlock() }
             failure = replayFailure(token: token, pid: pid, language: replacement.target)
+            if failure == nil, !manualApplying || !pending { failure = .stale }
             guard failure == nil else { return false }
             let sent = send(stroke.code, flags: stroke.flags, pid: pid, posted: { counts.posted(code: $0, text: $1) })
             if !sent { failure = replayFailure(token: token, pid: pid, language: replacement.target) ?? .send }
@@ -574,11 +605,12 @@ public final class LayoutModule {
         }, sendText: { stroke, text in
             lock.lock(); defer { lock.unlock() }
             failure = replayFailure(token: token, pid: pid, language: replacement.target)
+            if failure == nil, !manualApplying || !pending { failure = .stale }
             guard failure == nil else { return false }
             let sent = send(stroke.code, flags: stroke.flags, text: text, pid: pid, posted: { counts.posted(code: $0, text: $1) })
             if !sent { failure = replayFailure(token: token, pid: pid, language: replacement.target) ?? .send }
             return sent
-        })
+        }) }
         return replaced ? nil : (failure ?? .stale)
     }
     private func beginSelection(changeCase: Bool) {
@@ -586,28 +618,31 @@ public final class LayoutModule {
         armWatchdog()
         selectionGate.begin(generation: generation)
         let id = selectionGate.id
-        currentLanguage = LayoutTable.current()
+        currentLanguage = LayoutCurrentSource.shared.value
         currentPID = target.pid
         let token = generation
         let pid = LayoutFrontmost.currentPID
-        let language = LayoutTable.current()
+        let language = LayoutCurrentSource.shared.value
         let keepQuotes = keepQuotes
         DispatchQueue.main.async { [weak self] in
             guard let self, let table = self.table else { return }
+            let transaction = LayoutSelection(board: self.selectionPasteboard, synchronize: { [lock = self.lock] work in
+                lock.lock(); defer { lock.unlock() }
+                work()
+            })
             self.lock.lock()
             guard self.selectionGate.prepare(id: id, generation: self.generation) else { self.lock.unlock(); return }
-            let transaction = LayoutSelection(board: self.selectionPasteboard)
             self.selection = transaction
             self.lock.unlock()
             var outputLanguage: LayoutLanguage?
             transaction.run(valid: { [weak self] in
                 guard let self else { return false }
                 self.lock.lock(); defer { self.lock.unlock() }
-                return !self.stopped && token == self.generation && pid != nil && LayoutFrontmost.authorize(pid) && !IsSecureEventInputEnabled() && LayoutTable.current() == language
+                return !self.stopped && token == self.generation && pid != nil && LayoutFrontmost.authorize(pid) && !IsSecureEventInputEnabled() && LayoutCurrentSource.shared.value == language
             }, send: { [weak self] code in
                 guard let self else { return false }
                 self.lock.lock(); defer { self.lock.unlock() }
-                guard !self.stopped, token == self.generation, !IsSecureEventInputEnabled(), LayoutFrontmost.authorize(pid), LayoutTable.current() == language else { return false }
+                guard !self.stopped, token == self.generation, !IsSecureEventInputEnabled(), LayoutFrontmost.authorize(pid), LayoutCurrentSource.shared.value == language else { return false }
                 return self.send(code, flags: .maskCommand, pid: pid)
             }, transform: { text in
                 if changeCase { return LayoutDecision.invertedCase(text) }
@@ -615,13 +650,11 @@ public final class LayoutModule {
                 outputLanguage = converted.target
                 return converted.text
             }, pasted: { [weak self] in
-                guard let self, let outputLanguage else { return }
+                guard let self, let outputLanguage, let language else { return }
                 self.lock.lock(); defer { self.lock.unlock() }
                 guard token == self.generation, !IsSecureEventInputEnabled(), LayoutFrontmost.authorize(pid) else { return }
-                if LayoutTable.current() != outputLanguage {
-                    self.expectedSource = outputLanguage
-                    if table.select(outputLanguage) { self.currentLanguage = outputLanguage }
-                    else { self.expectedSource = nil }
+                if LayoutCurrentSource.shared.value != outputLanguage {
+                    _ = self.selectInputSource(outputLanguage, table: table, token: token, pid: pid, source: language, valid: { self.selectionGate.pending && self.selection === transaction })
                 }
             }, completion: { [weak self] in
                 guard let self else { return }
@@ -635,7 +668,7 @@ public final class LayoutModule {
         guard let job = correction else { return nil }
         return LayoutCorrectionContext.cancellation(pid: job.pid, currentPID: LayoutFrontmost.currentPID,
             secure: IsSecureEventInputEnabled(), stale: job.token != generation || stopped,
-            language: LayoutTable.current(), expected: job.applying ? (currentLanguage ?? job.candidate.language) : job.candidate.language)
+            language: LayoutCurrentSource.shared.value, expected: job.applying ? (currentLanguage ?? job.candidate.language) : job.candidate.language)
     }
     private func takeQueuedTrigger(operation: Int, current: LayoutEventTarget) -> CGEvent? {
         let hadEvents = eventQueue.hasEvents
@@ -662,6 +695,7 @@ public final class LayoutModule {
         manualApplying = false
         state.reset()
         option.reset()
+        inputContext = false
         if IsSecureEventInputEnabled() { retainedQueue.cancel(); return }
         guard let original else { return }
         replayHeld(events, pid: original.pid)
@@ -711,7 +745,7 @@ public final class LayoutModule {
     }
     private func finishPending(retyping language: LayoutLanguage? = nil, source: LayoutLanguage? = nil) {
         guard Thread.isMainThread else { return }
-        guard !IsSecureEventInputEnabled(), LayoutTable.current() == currentLanguage,
+        guard !IsSecureEventInputEnabled(), LayoutCurrentSource.shared.value == currentLanguage,
               eventQueue.target == target else { invalidate(); return }
         let original = target
         let hadEvents = eventQueue.hasEvents
@@ -773,16 +807,20 @@ public final class LayoutModule {
         return true
     }
     @discardableResult private func recoverTap(_ port: CFMachPort) -> Bool {
-        let recovered = LayoutTapRecovery.recover(permitted: { AXIsProcessTrusted() && CGPreflightListenEventAccess() }, enable: {
+        let permitted = lock.unlocked { AXIsProcessTrusted() && CGPreflightListenEventAccess() }
+        guard !stopped, tap == port else { return false }
+        let recovered = LayoutTapRecovery.recover(permitted: { permitted }, enable: {
             CGEvent.tapEnable(tap: port, enable: true)
-        }, enabled: { CGEvent.tapIsEnabled(tap: port) }, retire: { self.retireTap(port) })
+        }, enabled: { CGEvent.tapIsEnabled(tap: port) }, retire: { self.retireTap(port, permitted: permitted) })
         if recovered { LayoutDiagnostics.emit(.tapEnabled); failure = nil; DispatchQueue.main.async { [weak self] in self?.onStatusChange?() } }
         return recovered
     }
-    private func retireTap(_ port: CFMachPort) {
-        LayoutDiagnostics.emit(AXIsProcessTrusted() && CGPreflightListenEventAccess() ? .tapEnable : .tapPermission)
+    private func retireTap(_ port: CFMachPort, permitted knownPermission: Bool? = nil) {
+        let permitted = knownPermission ?? lock.unlocked { AXIsProcessTrusted() && CGPreflightListenEventAccess() }
+        guard tap == port else { return }
+        LayoutDiagnostics.emit(permitted ? .tapEnable : .tapPermission)
         invalidate()
-        failure = AXIsProcessTrusted() && CGPreflightListenEventAccess() ? "Раскладка: перехватчик не включился" : "Раскладка: нужны Универсальный доступ и Мониторинг ввода"
+        failure = permitted ? "Раскладка: перехватчик не включился" : "Раскладка: нужны Универсальный доступ и Мониторинг ввода"
         CGEvent.tapEnable(tap: port, enable: false)
         CFMachPortInvalidate(port)
         tap = nil

@@ -17,6 +17,7 @@ func layoutChecks() throws {
     try layoutSourceChecks(table: table)
     try layoutUnicodeChecks(table: table)
     layoutDiagnosticsChecks()
+    layoutTapLatencyChecks()
     try layoutSafetyChecks(table: table)
     let russianWords: Set<String> = ["привет", "как", "будет", "люблю"]
     let englishWords: Set<String> = ["hello", "how", "are", "you"]
@@ -125,10 +126,12 @@ private final class FakeLayoutPasteboard: LayoutPasteboard {
     var reads = 0
     var writes = 0
     var onRead: (() -> Void)?
+    var onWrite: (() -> Void)?
     var text: String? { items.first?["public.utf8-plain-text"].flatMap { String(data: $0, encoding: .utf8) } }
     func selection() -> [[String: Data]]? { reads += 1; onRead?(); return items }
     func copy(_ items: [[String: Data]]) { self.items = items; count += 1 }
     func writeText(_ text: String) -> Bool {
+        onWrite?()
         writes += 1
         copy([["public.utf8-plain-text": Data(text.utf8), "org.nspasteboard.TransientType": Data()]])
         return true
@@ -232,6 +235,7 @@ func layoutSelectionChecks() throws {
         board.copy([["public.utf8-plain-text": Data("next".utf8)]])
         check(!quiet.shouldSkip(board.count))
     }
+    layoutSelectionCommitChecks()
     let board = FakeLayoutPasteboard()
     let entered = DispatchSemaphore(value: 0)
     let release = DispatchSemaphore(value: 0)
@@ -261,6 +265,50 @@ func layoutSelectionChecks() throws {
     _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.03))
     layoutEqual(completed, 1)
     layoutEqual(board.writes, 0)
+}
+
+private func layoutSelectionCommitChecks() {
+    for scenario in ["commit", "cancel", "clipboard changed"] {
+        let board = FakeLayoutPasteboard()
+        let clock = LayoutTestClock()
+        var depth = 0
+        var valid = true
+        var sent: [UInt16] = []
+        var logged: [LayoutLogEvent] = []
+        var completed = 0
+        var transformed = false
+        let lock = LayoutTapLock(acquire: { depth += 1 }, release: { depth -= 1 })
+        board.onWrite = { tapCommitEqual(depth, 1, "clipboard write shares validation lock") }
+        let transaction = LayoutSelection(board: board, quiet: QuietPasteboard(), historyHook: ClipboardHistoryHook(), later: clock.later, now: { clock.time }, read: { work, done in done(work()) }, report: { logged.append($0) }, synchronize: { work in
+            tapCommitEqual(depth, 0)
+            check(transformed, "commit happens after text preparation")
+            lock.lock()
+            if scenario == "cancel" { valid = false }
+            if scenario == "clipboard changed" { board.copy([["public.utf8-plain-text": Data("external".utf8)]]) }
+            work()
+            lock.unlock()
+        })
+        transaction.run(valid: { valid }, send: { code in
+            if code == 9 { tapCommitEqual(depth, 1, "paste follows validation under lock") }
+            sent.append(code)
+            if code == 8 { board.copy([["public.utf8-plain-text": Data("original".utf8)]]) }
+            return true
+        }, transform: { text in
+            tapCommitEqual(depth, 0, "text transformation remains outside lock")
+            transformed = true
+            return text.uppercased()
+        }, pasted: {}, completion: { completed += 1 })
+        clock.drain()
+        tapCommitEqual(depth, 0)
+        tapCommitEqual(completed, 1)
+        tapCommitEqual(board.writes, scenario == "commit" ? 1 : 0)
+        tapCommitEqual(sent, scenario == "commit" ? [8, 9] : [8])
+        tapCommitEqual(logged, scenario == "commit" ? [.converted] : scenario == "cancel" ? [.selectionContext] : [.selectionClipboard])
+    }
+}
+
+private func tapCommitEqual<Value: Equatable>(_ actual: Value, _ expected: Value, _ message: String = "") {
+    check(actual == expected, "\(message): \(actual) != \(expected)")
 }
 
 func layoutQueueChecks() {
