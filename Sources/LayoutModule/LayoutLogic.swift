@@ -336,7 +336,12 @@ public struct LayoutReplacement {
         for _ in 0..<(word.count + tail.count + (trailingSpace ? 1 : 0)) { if !send(LayoutStroke(51)) { return false } }
         for stroke in word { if !sendText(stroke, table.string([stroke], in: target)) { return false } }
         if trailingSpace && !send(LayoutStroke(49)) { return false }
-        for item in tail { if !sendText(item.stroke, item.text ?? table.string([item.stroke], in: target)) { return false } }
+        var replay = LayoutBoundaryReplay()
+        if trailingSpace { _ = replay.rendered(LayoutReplayStroke(LayoutStroke(49)), table: table, target: target) }
+        for item in tail {
+            let rendered = replay.rendered(item, table: table, target: target)
+            if !sendText(item.stroke, rendered.text ?? table.string([item.stroke], in: target)) { return false }
+        }
         return true
     }
 }

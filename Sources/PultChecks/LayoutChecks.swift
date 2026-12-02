@@ -14,6 +14,7 @@ func layoutChecks() throws {
     try layoutPairChecks(table: table)
     try layoutCapsChecks(table: table)
     try layoutCorrectionChecks(table: table)
+    try layoutBoundaryChecks(table: table)
     try layoutSpaceChecks(table: table)
     try layoutSourceChecks(table: table)
     try layoutUnicodeChecks(table: table)

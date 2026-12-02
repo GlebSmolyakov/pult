@@ -46,8 +46,11 @@ public struct LayoutTypingState {
     @discardableResult public mutating func keyDown(_ code: UInt16, flags: CGEventFlags, table: LayoutTable, language: LayoutLanguage, literal: String? = nil, keepQuotes: Bool = true) -> [LayoutStroke]? {
         guard flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty else { reset(); return nil }
         let stroke = LayoutStroke(code, flags: flags).preservingQuote(table: table, language: language, enabled: keepQuotes, literal: literal)
-        let letter = table.isLetter(stroke) || stroke.keepsQuote
-        let boundary = table.isBoundary(stroke)
+        let retainedBoundary = literal.map { text in
+            !text.isEmpty && text != table.string([stroke], in: language) && text.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0) }
+        } ?? false
+        let letter = (table.isLetter(stroke) || stroke.keepsQuote) && !retainedBoundary
+        let boundary = table.isBoundary(stroke) || retainedBoundary
         var prefix: [LayoutStroke] = []
         if (boundary || [49, 36, 48].contains(code)), !word.strokes.isEmpty, strokes.count >= word.strokes.count {
             let first = strokes.count - word.strokes.count
@@ -156,9 +159,18 @@ public struct LayoutTypingState {
                 contextHistory[position].letter = table.string([item.stroke], in: language.other).unicodeScalars.contains { CharacterSet.letters.contains($0) }
             }
         }
+        updateBoundaries([plan.boundary] + plan.tail, start: start + plan.word.count, contextStart: contextStart + plan.word.count, target: language.other, table: table, skippingFirst: command)
         if plan.tail.isEmpty {
             if command { word.commandCorrected(plan.word, letter: plan.boundary.stroke, from: language) }
             else { word.corrected(plan.word, from: language, space: plan.boundary.stroke.code == 49) }
+        } else {
+            var replay = LayoutBoundaryReplay()
+            var active = LayoutTypingState()
+            for item in [plan.boundary] + plan.tail {
+                let rendered = replay.rendered(item, table: table, target: language.other)
+                active.keyDown(item.stroke.code, flags: item.stroke.flags, table: table, language: language.other, literal: rendered.text, keepQuotes: item.stroke.keepsQuote)
+            }
+            word = active.word
         }
     }
     private mutating func updateLiterals(_ converted: [LayoutStroke], start: Int, target: LayoutLanguage, table: LayoutTable) {
@@ -166,6 +178,18 @@ public struct LayoutTypingState {
               Array(strokes[start..<(start + converted.count)]) == converted else { return }
         for (offset, stroke) in converted.enumerated() {
             literals[start + offset] = table.isLetter(stroke) ? nil : table.string([stroke], in: target)
+        }
+    }
+    private mutating func updateBoundaries(_ items: [LayoutReplayStroke], start: Int, contextStart: Int, target: LayoutLanguage, table: LayoutTable, skippingFirst: Bool = false) {
+        let matches = start >= 0 && start + items.count <= strokes.count && Array(strokes[start..<(start + items.count)]) == items.map(\.stroke)
+        let contextMatches = contextStart >= 0 && contextStart + items.count <= contextHistory.count && contextHistory[contextStart..<(contextStart + items.count)].map(\.stroke) == items.map(\.stroke)
+        var replay = LayoutBoundaryReplay()
+        for (offset, item) in items.enumerated() {
+            let rendered = replay.rendered(item, table: table, target: target)
+            if replay.adjacent, !item.stroke.keepsQuote, !skippingFirst || offset > 0 {
+                if matches { literals[start + offset] = rendered.text }
+                if contextMatches { contextHistory[contextStart + offset].letter = false }
+            }
         }
     }
     @discardableResult private mutating func updateContext(_ converted: [LayoutStroke], start: Int, target: LayoutLanguage, table: LayoutTable) -> Bool {
@@ -261,6 +285,9 @@ public struct LayoutTypingState {
         } else {
             updateLiterals(replacement.word, start: start, target: replacement.target, table: table)
             updateContext(replacement.word, start: contextStart, target: replacement.target, table: table)
+        }
+        if !replacement.trailingSpace {
+            updateBoundaries(replacement.tail, start: start + replacement.word.count, contextStart: contextStart + replacement.word.count, target: replacement.target, table: table)
         }
         word.reset()
     }

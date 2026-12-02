@@ -73,6 +73,25 @@ public struct LayoutReplayStroke: Equatable {
     }
 }
 
+public struct LayoutBoundaryReplay {
+    public private(set) var adjacent = true
+    private var history: [Bool] = []
+    public init() {}
+    public mutating func rendered(_ item: LayoutReplayStroke, table: LayoutTable, target: LayoutLanguage) -> LayoutReplayStroke {
+        if item.stroke.code == 51 {
+            adjacent = history.popLast() ?? true
+            return item
+        }
+        let text = item.text ?? table.string([item.stroke], in: target.other)
+        history.append(adjacent)
+        adjacent = adjacent && !text.isEmpty && text.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0) }
+        if adjacent {
+            return LayoutReplayStroke(item.stroke, text: table.isBoundary(item.stroke) ? table.string([item.stroke], in: target) : text)
+        }
+        return item.rendered(table: table, target: target)
+    }
+}
+
 public struct LayoutCorrection {
     public let word: [LayoutStroke]
     public let boundary: LayoutReplayStroke
@@ -111,8 +130,9 @@ public struct LayoutCorrection {
         }
         for item in wordSuffix { if !send(item) { return false } }
         if released {
+            var replay = LayoutBoundaryReplay()
             for item in [boundary] + tail {
-                if !send(item.rendered(table: table, target: target)) { return false }
+                if !send(replay.rendered(item, table: table, target: target)) { return false }
             }
         }
         return true

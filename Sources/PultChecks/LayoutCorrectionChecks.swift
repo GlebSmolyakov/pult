@@ -49,8 +49,11 @@ func layoutCorrectionChecks(table: LayoutTable) throws {
             else { text += item.text ?? table.string([item.stroke], in: language) }
             return true
         }))
-        if !late { text += plan.boundary.text! }
-        expectEqual(text, late ? "existing: Ром? мир!" : "existing: Ром?")
+        if !late {
+            var replay = LayoutBoundaryReplay()
+            text += replay.rendered(plan.boundary, table: table, target: .russian).text!
+        }
+        expectEqual(text, late ? "existing: Ром, мир!" : "existing: Ром,")
         expectEqual(deletions, late ? 9 : 3)
     }
     for keycodeOnly in [false, true] {
@@ -71,9 +74,12 @@ func layoutCorrectionChecks(table: LayoutTable) throws {
         check(!plan.released)
         check(plan.perform(table: table, target: .russian, select: { true }, send: send))
         let batch = try require(queue.finishProcessed(operation: operation, current: target))
-        if let trigger = batch.trigger { check(send(trigger)) }
+        if let trigger = batch.trigger {
+            var replay = LayoutBoundaryReplay()
+            check(send(replay.rendered(trigger, table: table, target: .russian)))
+        }
         for item in batch.events { check(send(item.rendered(table: table, target: .russian))) }
-        expectEqual(text, keycodeOnly ? "existing: Hjv? vbh!" : "existing: Ром? мир!")
+        expectEqual(text, keycodeOnly ? "existing: Hjv? vbh!" : "existing: Ром, мир!")
         expectEqual(batch.events.map(\.stroke), tail)
     }
     for keycodeOnly in [false, true] {

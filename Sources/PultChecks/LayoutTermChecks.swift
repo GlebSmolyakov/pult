@@ -27,30 +27,33 @@ final class LayoutTokenFixture {
     init(table: LayoutTable, language: LayoutLanguage) { self.table = table; self.language = language }
     func type(_ text: String) throws {
         for stroke in try require(table.strokes(for: text, in: language)) {
-            let source = language
-            learning?.continued(by: stroke, table: table)
-            let input = state.learningInput(current: source, table: table)?.ending(with: stroke, language: source, table: table)
-            let word = state.keyDown(stroke.code, flags: stroke.flags, table: table, language: source)
-            self.text += table.string([stroke], in: source)
-            guard let word else { continue }
-            let key = table.string(LayoutDecision.wordStrokes(word, table: table), in: source)
-            let rule = vocabulary?.action(for: key)
-            guard let candidate = LayoutDecision.candidate(word, current: source, table: table, rule: rule) else { continue }
-            var plan = LayoutCorrection(word: word, boundary: LayoutReplayStroke(stroke, text: table.string([stroke], in: source)), now: 0)
-            let decision = LayoutDecision.conversion(word, current: source, table: table, rule: rule, vocabulary: vocabulary, previousContext: state.previousWordContext(before: plan), known: known)
-            reason = decision.reason
-            plan.preserveWordSuffix(decision.suffix)
-            guard reason != nil else { continue }
-            check(plan.release(now: 0.04))
-            check(plan.perform(table: table, target: source.other, select: { self.language = source.other; return true }, send: { item in
-                if item.stroke.code == 51 { self.text.removeLast() }
-                else { self.text += item.text ?? self.table.string([item.stroke], in: self.language) }
-                return true
-            }))
-            state.correctionCompleted(plan, from: source, table: table)
-            if decision.suffix.isEmpty, let input = input?.matching(candidate) {
-                learning?.automatic(word: input.word, language: source, tokenLength: input.tokenLength, separated: input.separated)
-            }
+            type(stroke)
+        }
+    }
+    func type(_ stroke: LayoutStroke) {
+        let source = language
+        learning?.continued(by: stroke, table: table)
+        let input = state.learningInput(current: source, table: table)?.ending(with: stroke, language: source, table: table)
+        let word = state.keyDown(stroke.code, flags: stroke.flags, table: table, language: source)
+        self.text += table.string([stroke], in: source)
+        guard let word else { return }
+        let key = table.string(LayoutDecision.wordStrokes(word, table: table), in: source)
+        let rule = vocabulary?.action(for: key)
+        guard let candidate = LayoutDecision.candidate(word, current: source, table: table, rule: rule) else { return }
+        var plan = LayoutCorrection(word: word, boundary: LayoutReplayStroke(stroke, text: table.string([stroke], in: source)), now: 0)
+        let decision = LayoutDecision.conversion(word, current: source, table: table, rule: rule, vocabulary: vocabulary, previousContext: state.previousWordContext(before: plan), known: known)
+        reason = decision.reason
+        plan.preserveWordSuffix(decision.suffix)
+        guard reason != nil else { return }
+        check(plan.release(now: 0.04))
+        check(plan.perform(table: table, target: source.other, select: { self.language = source.other; return true }, send: { item in
+            if item.stroke.code == 51 { self.text.removeLast() }
+            else { self.text += item.text ?? self.table.string([item.stroke], in: self.language) }
+            return true
+        }))
+        state.correctionCompleted(plan, from: source, table: table)
+        if decision.suffix.isEmpty, let input = input?.matching(candidate) {
+            learning?.automatic(word: input.word, language: source, tokenLength: input.tokenLength, separated: input.separated)
         }
     }
     func option() throws {

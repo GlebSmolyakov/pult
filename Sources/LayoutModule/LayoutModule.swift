@@ -479,13 +479,16 @@ public final class LayoutModule {
         } else { learning.cancel(); state.reset(); diagnostics.reset(.correction) }
         let recipient = eventQueue.target
         if let trigger = takeQueuedTrigger(operation: operation, current: target), recipient == target {
-            if replaced, let text = active.plan.boundary.text, !IsSecureEventInputEnabled() {
-                let characters = Array(text.utf16)
-                trigger.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
+            if replaced, !IsSecureEventInputEnabled() {
+                var replay = LayoutBoundaryReplay()
+                if let text = replay.rendered(active.plan.boundary, table: decisionTable, target: active.candidate.language.other).text {
+                    let characters = Array(text.utf16)
+                    trigger.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
+                }
             }
             post(trigger, pid: active.pid)
         }
-        finishPending(retyping: replaced ? active.candidate.language.other : nil, source: active.candidate.language)
+        finishPending(retyping: replaced ? active.candidate.language.other : nil, source: active.candidate.language, closing: [active.plan.boundary] + active.plan.tail)
     }
     private func replayFailure(token: Int, pid: Int32?, language: LayoutLanguage) -> LayoutReplayFailure? {
         guard let pid, LayoutFrontmost.authorize(pid) else { return .app }
@@ -586,7 +589,7 @@ public final class LayoutModule {
                 self.state.manualCompleted(replacement, table: table, keepQuotes: keepQuotes)
                 self.diagnostics.reset(.correction)
             } else { self.learning.cancel(); self.state.reset(); self.diagnostics.reset(.correction) }
-            self.finishPending(retyping: failure == nil ? replacement.target : nil, source: language)
+            self.finishPending(retyping: failure == nil ? replacement.target : nil, source: language, closing: replacement.tail + (replacement.trailingSpace ? [LayoutReplayStroke(LayoutStroke(49))] : []))
         }
     }
     private func replace(_ replacement: LayoutReplacement, pid: Int32?, source: LayoutLanguage, counts: inout LayoutReplayCounts) -> LayoutReplayFailure? {
@@ -748,7 +751,7 @@ public final class LayoutModule {
         }
         if Thread.isMainThread { deliver() } else { DispatchQueue.main.async(execute: deliver) }
     }
-    private func finishPending(retyping language: LayoutLanguage? = nil, source: LayoutLanguage? = nil) {
+    private func finishPending(retyping language: LayoutLanguage? = nil, source: LayoutLanguage? = nil, closing: [LayoutReplayStroke] = []) {
         guard Thread.isMainThread else { return }
         guard !IsSecureEventInputEnabled(), LayoutCurrentSource.shared.value == currentLanguage,
               eventQueue.target == target else { invalidate(); return }
@@ -760,10 +763,14 @@ public final class LayoutModule {
         guard let batch = finished else { return }
         if let trigger = batch.trigger { post(trigger, pid: original.pid) }
         if let language, let source, let table {
+            var replay = LayoutBoundaryReplay()
+            for item in closing { _ = replay.rendered(item, table: table, target: language) }
             for event in batch.events where event.type == .keyDown || event.type == .keyUp {
                 let stroke = LayoutStroke(UInt16(event.getIntegerValueField(.keyboardEventKeycode)), flags: event.flags).preservingQuote(table: table, language: source, enabled: keepQuotes, literal: retainedLiteral(event, table: table))
                 let literal = retainedLiteral(event, table: table) ?? (table.isBoundary(stroke) || stroke.keepsQuote ? table.string([stroke], in: source) : nil)
-                let item = LayoutReplayStroke(stroke, text: literal).rendered(table: table, target: language)
+                var next = replay
+                let item = next.rendered(LayoutReplayStroke(stroke, text: literal), table: table, target: language)
+                if event.type == .keyDown { replay = next }
                 if let text = item.text {
                     let units = Array(text.utf16)
                     event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
@@ -791,7 +798,8 @@ public final class LayoutModule {
         guard count > 0 else { return nil }
         let text = String(decoding: units.prefix(count), as: UTF16.self)
         let stroke = LayoutStroke(UInt16(event.getIntegerValueField(.keyboardEventKeycode)), flags: event.flags)
-        return table.isBoundary(stroke) || keepQuotes && text == "\"" ? text : nil
+        let punctuation = text.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0) }
+        return table.isBoundary(stroke) || keepQuotes && text == "\"" || table.isLetter(stroke) && punctuation ? text : nil
     }
 
     @discardableResult private func post(_ event: CGEvent, pid: pid_t?) -> Bool {

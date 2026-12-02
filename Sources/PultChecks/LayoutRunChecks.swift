@@ -212,7 +212,7 @@ func layoutRunChecks(table: LayoutTable) throws {
         (".", "/"), (".,", "/?"), ("раньше .", "раньше /"),
         (".фкс", "/arc"), ("\"ьутешщт", "\"mention"),
         ("№фи", "#ab"), (";фи", "$ab"), (":фи", "^ab"), ("?фи", "&ab"),
-        (".,фи, ", "/?ab, ")
+        (".,фи, ", "/?ab? ")
     ] {
         let fixture = LayoutRunFixture(table: table)
         fixture.language = .russian
@@ -302,7 +302,7 @@ func layoutRunChecks(table: LayoutTable) throws {
         if let text = item.text { return trailingQuestion.sendText(item.stroke, text) }
         return trailingQuestion.send(item.stroke)
     }))
-    expectEqual(trailingQuestion.text, "existing: Ром? ")
+    expectEqual(trailingQuestion.text, "existing: Ром, ")
     let pasteFixture = LayoutRunFixture(table: table)
     try pasteFixture.type("a")
     let paste = try require(CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true))
@@ -323,7 +323,7 @@ func layoutRunChecks(table: LayoutTable) throws {
     for (typed, converted, deletions, tail): (String, String, Int, [String]) in [
         ("у меня большой текст с фи ", "у меня большой текст с ab ", 3, [" "]),
         ("у меня потребность в проведении фи ", "у меня потребность в проведении ab ", 3, [" "]),
-        ("фи, ", "ab, ", 4, [",", " "]),
+        ("фи, ", "ab? ", 4, [",", " "]),
         ("фи123! ", "ab123! ", 7, ["1", "2", "3", "!", " "])
     ] {
         let fixture = LayoutRunFixture(table: table)
@@ -340,7 +340,8 @@ func layoutRunChecks(table: LayoutTable) throws {
             expectEqual(fixture.language, expected == converted ? .english : .russian)
             expectEqual(fixture.sent.filter { $0.code == 51 }.count, deletions)
             check(fixture.sent.allSatisfy { $0.code == 51 })
-            expectEqual(fixture.unicodeSent, Array(expected == converted ? "ab" : "фи").map(String.init) + tail)
+            let renderedTail = expected == converted && typed == "фи, " ? ["?", " "] : tail
+            expectEqual(fixture.unicodeSent, Array(expected == converted ? "ab" : "фи").map(String.init) + renderedTail)
             expectEqual(fixture.state.strokes, strokes)
         }
         expectEqual(fixture.selections, 0)
@@ -389,10 +390,10 @@ func layoutRunChecks(table: LayoutTable) throws {
     try extendedTail.type("@")
     extendedTail.option()
     extendedTail.advance()
-    expectEqual(extendedTail.text, "existing: ab, \"")
+    expectEqual(extendedTail.text, "existing: ab? \"")
     extendedTail.option()
     extendedTail.advance()
-    expectEqual(extendedTail.text, "existing: ab, @")
+    expectEqual(extendedTail.text, "existing: ab? @")
     for _ in 0..<3 {
         extendedTail.state.keyDown(LayoutStroke(51), letter: false)
         _ = extendedTail.send(LayoutStroke(51))
