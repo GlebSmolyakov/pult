@@ -308,6 +308,9 @@ import PultUpdateProtocol
     settingsWindow.fixtureSheet = nil
     check(windowPolicy.canInstallNow)
 
+    let builtInfo = try require(try PropertyListSerialization.propertyList(from: Data(contentsOf: root.appendingPathComponent("build/Pult.app/Contents/Info.plist")), format: nil) as? [String: Any])
+    expectEqual(builtInfo["CFBundleDisplayName"] as? String, "Хомяк")
+    expectEqual(builtInfo["CFBundleIdentifier"] as? String, "local.pult")
     let script = root.appendingPathComponent("scripts/release_support.py")
     func run(_ arguments: [String]) throws -> Int32 {
         let process = Process()
@@ -453,6 +456,13 @@ import PultUpdateProtocol
         let url = app.appendingPathComponent(path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: url)
+    }
+    for resources in ["Contents/Resources", helperContents + "/Resources"] {
+        for language in ["ru", "en"] {
+            let url = app.appendingPathComponent(resources + "/" + language + ".lproj/InfoPlist.strings")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+        }
     }
     check(try run(["check-files", app.path]) == 0)
     let extra = app.appendingPathComponent("Contents/layout-seed.txt")

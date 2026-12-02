@@ -1,7 +1,7 @@
 import Foundation
 
 @MainActor public final class UpdateInstallationResult {
-    public static let failureMessage = "Не удалось установить обновление. Пульт восстановлен; обновите его командой из README"
+    public static let failureMessage = "Не удалось установить обновление. Хомяк восстановлен; обновите его командой из README"
     private let launch: (Bool, @escaping (Bool) -> Void) -> Void
     private let exit: () -> Void
     public private(set) var finished = false

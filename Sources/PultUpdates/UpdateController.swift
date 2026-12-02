@@ -317,7 +317,7 @@ import PultUpdateProtocol
             ready = false
             policy.reset()
             if !restoredFailure { preferences.status = "Обновления недоступны; можно повторить проверку позже" }
-        case .permissionRequired: preferences.status = "Обновите Пульт командой установки из README"
+        case .permissionRequired: preferences.status = "Обновите Хомяка командой установки из README"
         case .installationFailed:
             restoredFailure = true
             preferences.status = UpdateInstallationResult.failureMessage

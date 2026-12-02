@@ -261,8 +261,8 @@ import os
     }
     private func explainPermission() {
         let alert = NSAlert()
-        alert.messageText = "Разрешите Пульту запись экрана"
-        alert.informativeText = "Это нужно, чтобы заморозить экраны и выделить область снимка. В разделе «Запись экрана» включите Пульт, затем повторите снимок. Если macOS попросит, перезапустите Пульт. Содержимое снимков остаётся на этом Mac."
+        alert.messageText = "Разрешите Хомяку запись экрана"
+        alert.informativeText = "Это нужно, чтобы заморозить экраны и выделить область снимка. В разделе «Запись экрана» включите Хомяка, затем повторите снимок. Если macOS попросит, перезапустите Хомяка. Содержимое снимков остаётся на этом Mac."
         alert.addButton(withTitle: "Открыть настройки")
         alert.addButton(withTitle: "Позже")
         NSApp.activate(ignoringOtherApps: true)

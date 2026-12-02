@@ -2,7 +2,7 @@
 
 Выпуск — архив `Pult.zip` и подписанная запись о нём в `appcast.xml` на странице [Releases](https://github.com/ffelrm/pult/releases). Имя архива не меняется, поэтому ссылка `releases/latest/download/Pult.zip` и команда установки из README всегда ведут на последний выпуск.
 
-Подпись идёт на Mac владельца: сертификат не покидает его связку ключей, в GitHub не хранятся никакие секреты. В любой выпуск не попадает личный словарь сокращений `local/layout-seed.txt`: сценарий выпуска останавливается, если в сборке есть любой файл, кроме программы, `Info.plist`, подписи, бандла PultUpdater с пустой лентой отмены и точного списка файлов Sparkle 2.10.1 из `scripts/sparkle-files.json`. Лишний файл внутри фреймворка также останавливает выпуск.
+Подпись идёт на Mac владельца: сертификат не покидает его связку ключей, в GitHub не хранятся никакие секреты. В любой выпуск не попадает личный словарь сокращений `local/layout-seed.txt`: сценарий выпуска останавливается, если в сборке есть любой файл, кроме программы, `Info.plist`, plist агента, локализаций имени, подписи, бандла PultUpdater с пустой лентой отмены и точного списка файлов Sparkle 2.10.1 из `scripts/sparkle-files.json`. Лишний файл внутри фреймворка также останавливает выпуск.
 
 ## Ключ обновлений — один раз
 
@@ -31,10 +31,10 @@ PULT_SPARKLE_KEY_FILE="$PWD/local/sparkle-test/private-key.txt" scripts/release.
 
 ```bash
 scripts/release.sh --local
-gh release create v<версия> build/release/Pult.zip build/release/appcast.xml --title "Пульт <версия>, бета без подписи Apple" --notes-file <заметки>
+gh release create v<версия> build/release/Pult.zip build/release/appcast.xml --title "Хомяк <версия>, бета без подписи Apple" --notes-file <заметки>
 ```
 
-Сборку подписывает сертификат «Pult Local Signing» из связки ключей этого Mac. Основной Пульт всегда сохраняет hardened runtime и library validation. Только PultUpdater получает `com.apple.security.cs.disable-library-validation` при подписи без Team ID. Team ID определяется по фактически подписанному фреймворку; для Developer ID исключение отсутствует. Помощник без песочницы не получает разрешения Пульта и не линкует модули истории. Основной процесс остаётся в песочнице без сети. Сценарий выпуска проверяет эти права, ссылки бинарей и список запрещённых API помощника.
+Сборку подписывает сертификат «Pult Local Signing» из связки ключей этого Mac. Основной Хомяк всегда сохраняет hardened runtime и library validation. Только PultUpdater получает `com.apple.security.cs.disable-library-validation` при подписи без Team ID. Team ID определяется по фактически подписанному фреймворку; для Developer ID исключение отсутствует. Помощник без песочницы не получает разрешения Хомяка и не линкует модули истории. Основной процесс остаётся в песочнице без сети. Сценарий выпуска проверяет эти права, ссылки бинарей и список запрещённых API помощника.
 
 Осознанные ограничения беты:
 - поставить без предупреждения можно только командой из README; скачанный браузером архив macOS не запустит, пока человек не нажмёт «Всё равно открыть» в «Конфиденциальности и безопасности»;
@@ -43,7 +43,7 @@ gh release create v<версия> build/release/Pult.zip build/release/appcast.x
 
 ## С подписью Apple
 
-Сборку подписывает сертификат Apple «Developer ID Application», затем её проверяет Apple (нотаризация). После этого macOS открывает Пульт без предупреждений, как бы его ни скачали.
+Сборку подписывает сертификат Apple «Developer ID Application», затем её проверяет Apple (нотаризация). После этого macOS открывает Хомяка без предупреждений, как бы его ни скачали.
 
 Один раз:
 
@@ -61,7 +61,7 @@ gh release create v<версия> build/release/Pult.zip build/release/appcast.x
 
 ```bash
 scripts/release.sh
-gh release create v<версия> build/release/Pult.zip build/release/appcast.xml --title "Пульт <версия>" --notes-file <заметки>
+gh release create v<версия> build/release/Pult.zip build/release/appcast.xml --title "Хомяк <версия>" --notes-file <заметки>
 ```
 
 Первая установка выпуска с подписью Apple поверх беты один раз попросит заново выдать разрешения: сертификат другой.
@@ -82,3 +82,47 @@ gh release create v<версия> build/release/Pult.zip build/release/appcast.x
 - Идентификатор `local.pult` не меняется: от него зависит папка песочницы, и смена стёрла бы у текущих пользователей историю и настройки.
 
 В бандл также входит Contents/Library/LaunchAgents/local.pult.agent.plist. check-files проверяет его наличие, check-security — точное содержимое и отсутствие PULTLocalUpdateTesting. Перед выпуском выполните установочный путь в modal run loop по [локальной инструкции](update-local-check.md), затем отдельно проверьте регистрацию агента, повторный вход, падение и успешный выход на установленной копии. Версию меняет ответственный за выпуск.
+
+## Видимое имя и совместимость
+
+Программа называется «Хомяк». Файлы `Pult.app`, `PultUpdater.app`, бинарники,
+таргеты SwiftPM, идентификаторы `local.pult`, `local.pult.updater` и
+`local.pult.agent`, репозиторий и лента `ffelrm/pult` сохраняют внутренние имена.
+Служба Keychain `local.pult`, учётная запись `history-key`, база
+`Application Support/Pult/clipboard.sqlite`, ключи настроек и каналы уведомлений
+не переименовываются.
+
+Оба бандла содержат `CFBundleDisplayName` и `CFBundleName` со значением «Хомяк»,
+`LSHasLocalizedDisplayName` и локализации `ru.lproj/InfoPlist.strings` и
+`en.lproj/InfoPlist.strings`, которые также показывают «Хомяк». Язык по умолчанию — `ru`.
+Механизм описан в документации Apple:
+[Display Names](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPFileSystem/Articles/DisplayNames.html),
+[локализация Info.plist](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/AboutInformationPropertyListFiles.html).
+Apple оговаривает, что Finder может предпочесть имя файла, если оно отличается
+от нелокализованного `CFBundleDisplayName`. В этом выпуске осознанно сохраняется
+файл `Pult.app`: Finder может показывать `Pult.app`, хотя имя в метаданных —
+«Хомяк». Это принятое ограничение выпуска; переименование файла не входит
+в эту правку. Значение в plist само по себе не подтверждает отображение
+в Finder, Spotlight и «Объектах входа».
+В проверке предыдущего круга `Bundle` возвращал «Хомяк», а
+`FileManager.displayName(atPath:)` — `Pult.app`; команды `mdls` и `defaults read`
+в песочнице работника не смогли прочитать метаданные пакета.
+
+После сборки проверить:
+
+```bash
+python3 scripts/check_display_names.py build/Pult.app
+mdls -name kMDItemDisplayName build/Pult.app
+defaults read "$PWD/build/Pult.app/Contents/Info.plist"
+```
+
+Проверка строк просматривает строковые литералы производственных Swift-файлов
+и ресурсы. Исключения перечислены в `scripts/check_display_names.py`: внутренние
+строки `local.pult*`, путь базы и импорта, имена очередей и потока, ключ блокировки,
+идентификаторы панели, маркера усечения и уведомления, пути к помощнику и
+исполняемому файлу, файл блокировки процесса, путь plist агента и имя службы
+`gui/<uid>/local.pult.agent`. В plist агента исключены только `Label` и
+`BundleProgram`, причём их значения проверяются на точное совпадение.
+Имена типов, импортов и таргетов не являются видимыми строками; тестовые фикстуры
+`PultChecks` используют прежние технические имена. Сборка запускает эту проверку
+автоматически; список допустимых файлов выпуска учитывает обе локализации.

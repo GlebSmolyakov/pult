@@ -34,6 +34,11 @@ def check_files(app):
     expected = {f"{prefix}/{key}": value for key, value in json.loads((ROOT / "scripts/sparkle-files.json").read_text()).items()}
     expected.update({key: "directory" for key in ["Contents", "Contents/Library", "Contents/Library/LaunchAgents", "Contents/MacOS", "Contents/Helpers", "Contents/Helpers/PultUpdater.app", helper, helper + "/MacOS", helper + "/Frameworks", helper + "/Resources", helper + "/_CodeSignature", prefix, "Contents/_CodeSignature"]})
     expected.update({key: "file" for key in ["Contents/Library/LaunchAgents/local.pult.agent.plist", "Contents/MacOS/Pult", "Contents/Info.plist", "Contents/_CodeSignature/CodeResources", helper + "/MacOS/PultUpdater", helper + "/Info.plist", helper + "/_CodeSignature/CodeResources", helper + "/Resources/cancel-appcast.xml"]})
+    expected["Contents/Resources"] = "directory"
+    for resources in ["Contents/Resources", helper + "/Resources"]:
+        for language in ["ru", "en"]:
+            expected[f"{resources}/{language}.lproj"] = "directory"
+            expected[f"{resources}/{language}.lproj/InfoPlist.strings"] = "file"
     actual = {}
     for base, directories, files in os.walk(app):
         for name in directories + files:
@@ -97,17 +102,17 @@ def check_security(app):
     binary = helper / "Contents/MacOS/PultUpdater"
     rights = plistlib.loads(command_output(["/usr/bin/codesign", "-d", "--entitlements", ":-", str(main)]))
     if rights != read_plist(ROOT / "Resources/Pult.entitlements"):
-        raise ValueError("Права Пульта отличаются от исходной песочницы")
+        raise ValueError("Права Хомяка отличаются от исходной песочницы")
     for key in ["com.apple.security.cs.disable-library-validation", "com.apple.security.network.client", "com.apple.security.temporary-exception.mach-lookup.global-name"]:
         if rights.get(key):
-            raise ValueError("Запрещённые права Пульта: " + key)
+            raise ValueError("Запрещённые права Хомяка: " + key)
     for executable in [main, binary]:
         metadata = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=4", str(executable)], capture_output=True, text=True, check=True, timeout=30).stderr
         if "(runtime)" not in metadata:
             raise ValueError("Отсутствует hardened runtime: " + str(executable))
     libraries = command_output(["/Library/Developer/CommandLineTools/usr/bin/otool", "-L", str(main)]).decode()
     if "Sparkle" in libraries:
-        raise ValueError("Пульт не должен линковаться со Sparkle")
+        raise ValueError("Хомяк не должен линковаться со Sparkle")
     helper_libraries = command_output(["/Library/Developer/CommandLineTools/usr/bin/otool", "-L", str(binary)]).decode()
     if "@rpath/Sparkle.framework/Versions/B/Sparkle" not in helper_libraries:
         raise ValueError("Помощник не содержит Sparkle")
@@ -122,7 +127,7 @@ def check_security(app):
     forbidden = ["NSPasteboard", "AXIsProcessTrusted", "AXUIElement", "CGEventTap", "CGRequest", "CGPreflight", "CGWindowList", "CGDisplayStream", "SCShareableContent", "SCStream", "SecItem", "SecKeychain", "PultCore", "ClipboardModule", "ScreenshotModule"]
     for symbol in forbidden:
         if symbol in symbols:
-            raise ValueError("Помощник обращается к данным или разрешениям Пульта: " + symbol)
+            raise ValueError("Помощник обращается к данным или разрешениям Хомяка: " + symbol)
 
 
 def signing_entitlements(source, metadata, destination):
@@ -164,9 +169,9 @@ def appcast(plist, archive, signature, notes, output):
     ET.register_namespace("sparkle", SPARKLE)
     rss = ET.Element("rss", version="2.0")
     channel = ET.SubElement(rss, "channel")
-    ET.SubElement(channel, "title").text = "Пульт"
+    ET.SubElement(channel, "title").text = "Хомяк"
     item = ET.SubElement(channel, "item")
-    ET.SubElement(item, "title").text = "Пульт " + version
+    ET.SubElement(item, "title").text = "Хомяк " + version
     ET.SubElement(item, "description").text = Path(notes).read_text()
     ET.SubElement(item, f"{{{SPARKLE}}}version").text = str(values["CFBundleVersion"])
     ET.SubElement(item, f"{{{SPARKLE}}}shortVersionString").text = version

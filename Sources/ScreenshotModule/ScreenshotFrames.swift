@@ -14,7 +14,7 @@ import AppKit
             c.setFill(); NSBezierPath(ovalIn: CGRect(x: 1370 + i * 24, y: 938, width: 12, height: 12)).fill()
         }
         label("Кому: team@example.org", CGPoint(x: 300, y: 864))
-        label("Тема: Согласование макета Пульта", CGPoint(x: 300, y: 820))
+        label("Тема: Согласование макета Хомяка", CGPoint(x: 300, y: 820))
         NSColor.separatorColor.setFill(); CGRect(x: 290, y: 805, width: 1148, height: 1).fill()
         label("Добрый день!", CGPoint(x: 420, y: 750), 24, .semibold)
         label("Посмотрите новый макет и отметьте важные детали.", CGPoint(x: 420, y: 680), 22)

@@ -22,6 +22,11 @@ mkdir -p "$HELPER/Contents/MacOS" "$HELPER/Contents/Frameworks" "$HELPER/Content
 cp "$BIN/PultUpdater" "$HELPER/Contents/MacOS/PultUpdater"
 cp "$ROOT/Resources/PultUpdater-Info.plist" "$HELPER/Contents/Info.plist"
 cp "$ROOT/Resources/cancel-appcast.xml" "$HELPER/Contents/Resources/cancel-appcast.xml"
+mkdir -p "$APP/Contents/Resources"
+for LANGUAGE in ru en; do
+  cp -R "$ROOT/Resources/$LANGUAGE.lproj" "$APP/Contents/Resources/"
+  cp -R "$ROOT/Resources/$LANGUAGE.lproj" "$HELPER/Contents/Resources/"
+done
 ditto "$FRAMEWORK" "$HELPER/Contents/Frameworks/Sparkle.framework"
 rm -rf "$HELPER/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices" "$HELPER/Contents/Frameworks/Sparkle.framework/XPCServices"
 if [ -n "${PULT_FEED_URL:-}" ]; then
@@ -51,4 +56,5 @@ python3 "$ROOT/scripts/release_support.py" signing-entitlements "$ROOT/Resources
 codesign --force --options runtime $TIMESTAMP --entitlements "$SIGNING_DIR/PultUpdater.entitlements" --sign "${IDENTITY:--}" "$HELPER"
 codesign --force --options runtime $TIMESTAMP --entitlements "$ROOT/Resources/Pult.entitlements" --sign "${IDENTITY:--}" "$APP"
 codesign --verify --deep --strict "$APP"
+python3 "$ROOT/scripts/check_display_names.py" "$APP"
 echo "$APP"

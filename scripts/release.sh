@@ -101,5 +101,5 @@ shasum -a 256 "$ZIP"
 if [ "$MODE" = dry ]; then
   echo "пробная сборка, не для выпуска"
 else
-  printf 'дальше: gh release create %q %q %q --title %q --notes-file %q\n' "$TAG" "$ZIP" "$APPCAST" "Пульт $VERSION" "$NOTES"
+  printf 'дальше: gh release create %q %q %q --title %q --notes-file %q\n' "$TAG" "$ZIP" "$APPCAST" "Хомяк $VERSION" "$NOTES"
 fi

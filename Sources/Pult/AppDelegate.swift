@@ -189,7 +189,7 @@ import os
 
     private func buildMenu() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        let image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "Пульт")
+        let image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "Хомяк")
         image?.isTemplate = true
         item.button?.image = image
         let menu = NSMenu()
@@ -312,7 +312,7 @@ import os
     private func openSettings(draft: SnippetDraft? = nil) {
         if settingsWindow == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 386), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-            window.title = "Настройки Пульта"
+            window.title = "Настройки Хомяка"
             window.isReleasedWhenClosed = false
             window.contentView = SettingsView(settings: settings, clipboard: clipboard, clearHistory: { [weak self] in self?.clearHistory() })
             window.center()

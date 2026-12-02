@@ -12,7 +12,7 @@ else
 fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-echo "Скачиваю Пульт…"
+echo "Скачиваю Хомяка…"
 curl --max-time 120 -fL --progress-bar "$URL" -o "$TMP/Pult.zip"
 ditto -x -k "$TMP/Pult.zip" "$TMP/unpacked"
 codesign --verify --strict --deep "$TMP/unpacked/Pult.app"
@@ -31,7 +31,7 @@ wait_for_bundle() {
   local ATTEMPTS=0
   while [ -n "$(bundle_pids "$1")" ]; do
     if [ "$ATTEMPTS" -ge 150 ]; then
-      echo "Пульт ещё работает. Завершите его и повторите установку." >&2
+      echo "Хомяк ещё работает. Завершите его и повторите установку." >&2
       exit 1
     fi
     sleep 0.2
@@ -48,7 +48,7 @@ if SERVICE_INFO="$(launchctl print "$SERVICE" 2>/dev/null)"; then
   PROGRAM="${PROGRAM#\"}"
   PROGRAM="${PROGRAM%\"}"
   if [ "$PROGRAM" != "$DEST/Pult.app/Contents/MacOS/Pult" ]; then
-    echo "Агент относится к другой копии Пульта. Укажите её папку через PULT_DEST." >&2
+    echo "Агент относится к другой копии Хомяка. Укажите её папку через PULT_DEST." >&2
     exit 1
   fi
   launchctl bootout "$SERVICE"
@@ -57,7 +57,7 @@ wait_for_bundle all
 mkdir -p "$DEST"
 rm -rf "$DEST/Pult.app"
 ditto "$TMP/unpacked/Pult.app" "$DEST/Pult.app"
-echo "Пульт установлен: $DEST/Pult.app"
+echo "Хомяк установлен: $DEST/Pult.app"
 if [ "${PULT_OPEN:-1}" = 1 ]; then
   open "$DEST/Pult.app" --args --login-installed
 fi

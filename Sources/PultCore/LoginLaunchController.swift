@@ -48,15 +48,15 @@ extension SMAppService: LoginLaunchService {
     private let isManagedProcess: Bool
     public var isEnabled: Bool { agent.status == .enabled || agent.status == .requiresApproval }
     public var statusText: String {
-        if pendingChange != nil { return "Закройте окна Пульта и завершите снимок для изменения запуска." }
-        if changing { return "Сохраняем историю перед перезапуском Пульта…" }
-        if failure { return "Не удалось изменить запуск. Разрешите Пульт в Настройках системы → Основные → Объекты входа." }
+        if pendingChange != nil { return "Закройте окна Хомяка и завершите снимок для изменения запуска." }
+        if changing { return "Сохраняем историю перед перезапуском Хомяка…" }
+        if failure { return "Не удалось изменить запуск. Разрешите Хомяка в Настройках системы → Основные → Объекты входа." }
         switch agent.status {
-        case .requiresApproval: return "Разрешите Пульт в Настройках системы → Основные → Объекты входа."
-        case .notFound: return "Агент запуска недоступен. Переустановите Пульт командой из README."
+        case .requiresApproval: return "Разрешите Хомяка в Настройках системы → Основные → Объекты входа."
+        case .notFound: return "Агент запуска недоступен. Переустановите Хомяка командой из README."
         case .notRegistered: return "Запуск при входе и восстановление после падения выключены."
         case .enabled: return "Запуск при входе и восстановление после падения включены."
-        @unknown default: return "Проверьте Пульт в Настройках системы → Основные → Объекты входа."
+        @unknown default: return "Проверьте Хомяка в Настройках системы → Основные → Объекты входа."
         }
     }
 

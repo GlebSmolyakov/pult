@@ -594,7 +594,7 @@ public struct SettingsPermissionState {
             let top = window.frame.maxY
             window.setContentSize(page.frame.size)
             window.setFrameOrigin(NSPoint(x: window.frame.minX, y: top - window.frame.height))
-            window.title = Self.sections.first { $0.0 == id }?.1 ?? "Настройки Пульта"
+            window.title = Self.sections.first { $0.0 == id }?.1 ?? "Настройки Хомяка"
         }
         frame.size = page.frame.size
     }

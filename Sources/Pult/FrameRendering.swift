@@ -69,7 +69,7 @@ private final class FrameDefaults: UserDefaults {
         "A short English message.",
         String(repeating: "VeryLongWord", count: 70),
         "Купить кофе, молоко и яблоки.",
-        "git diff --stat\nswift run PultChecks",
+        "git diff --stat\nswift build",
         "https://example.net/article?utm_medium=chat&lang=ru",
         "Заметки по проекту — версия 2\n• Размер окна\n• Прокрутка\n• Снимки",
         "The quick brown fox jumps over the lazy dog.",
@@ -88,7 +88,7 @@ private final class FrameDefaults: UserDefaults {
         let id = try insert([Representation(type: "public.utf8-plain-text", data: Data(text.utf8))], index: index)
         if index < 3 { try store.setPinned(id: id, true) }
     }
-    let image = try insert([Representation(type: "public.png", data: fixtureImage(size: CGSize(width: 3456, height: 2234), title: "Пульт · 3456 × 2234"))], index: 21)
+    let image = try insert([Representation(type: "public.png", data: fixtureImage(size: CGSize(width: 3456, height: 2234), title: "Хомяк · 3456 × 2234"))], index: 21)
     _ = try insert([Representation(type: "public.png", data: fixtureImage(size: CGSize(width: 180, height: 120), title: "Мини"))], index: 22)
     let fileItems = ["file:///Synthetic/Projects/Brief.pdf", "file:///Synthetic/Projects/Notes.txt"].map { SnapshotItem(reps: [Representation(type: "public.file-url", data: Data($0.utf8))]) }
     guard let files = classify(Snapshot(items: fileItems, sourceBundleID: "com.apple.finder")) else { throw FrameError.image }
@@ -356,7 +356,7 @@ private final class FrameDefaults: UserDefaults {
         for section in SettingsView.sections {
             let settingsWindow = FrameSettingsWindow(contentRect: CGRect(x: 0, y: 0, width: 620, height: 386), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
             settingsWindow.isReleasedWhenClosed = false
-            settingsWindow.title = "Настройки Пульта"
+            settingsWindow.title = "Настройки Хомяка"
             settingsWindow.appearance = appearance
             let settingsView = SettingsView(settings: settings, clipboard: clipboard, applications: applications, permissionState: {
                 SettingsPermissionState(screenCapture: true, inputMonitoring: false, accessibility: false)
@@ -385,7 +385,7 @@ private final class FrameDefaults: UserDefaults {
             }
         }
         let menuDelegate = AppDelegate(settings: settings)
-        let menu = "Контекстное меню строки\n" + describeMenu(rendering.rowMenu()) + "\nМеню Пульта\n" + describeMenu(menuDelegate.menuForRendering(settings: settings))
+        let menu = "Контекстное меню строки\n" + describeMenu(rendering.rowMenu()) + "\nМеню Хомяка\n" + describeMenu(menuDelegate.menuForRendering(settings: settings))
         try menu.write(to: folder.appendingPathComponent("menu.txt"), atomically: true, encoding: .utf8)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
