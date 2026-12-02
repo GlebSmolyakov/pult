@@ -27,6 +27,21 @@ public enum LayoutLetters {
     }
     private static let english = Model(alphabet: "abcdefghijklmnopqrstuvwxyz", counts: englishCounts)
     private static let russian = Model(alphabet: "абвгдеёжзийклмнопрстуфхцчшщъыьэюя", counts: russianCounts)
+    public static func shouldSwitchEarly(original: String, alternate: String, language: LayoutLanguage, dictionaryAvailable: Bool) -> Bool {
+        guard (4...64).contains(original.count), original.count == alternate.count,
+              original == original.lowercased() || original == original.uppercased() || original.dropFirst() == original.dropFirst().lowercased() else { return false }
+        let source = language == .english ? english : russian
+        let target = language == .english ? russian : english
+        let fromText = original.lowercased(), toText = alternate.lowercased()
+        guard fromText.unicodeScalars.allSatisfy({ source.indexes[$0] != nil }),
+              toText.unicodeScalars.allSatisfy({ target.indexes[$0] != nil }) else { return false }
+        let sourceStarts = language == .english ? englishStarts : russianStarts
+        let targetStarts = language == .english ? russianStarts : englishStarts
+        guard sourceStarts[String(fromText.prefix(3)), default: 0] == 0,
+              targetStarts[String(toText.prefix(3)), default: 0] >= (dictionaryAvailable ? 5 : 10),
+              let from = source.score(fromText), let to = target.score(toText) else { return false }
+        return to.minimum >= (dictionaryAvailable ? 2 : 5) && to.mean >= (dictionaryAvailable ? -7.0 : -6.5) && to.mean - from.mean >= (dictionaryAvailable ? 1.0 : 1.25)
+    }
     public static func shouldConvert(original: String, alternate: String, language: LayoutLanguage) -> Bool {
         guard original.count >= 4, original.count <= 64, original.count == alternate.count,
               (original == original.lowercased() || original == original.uppercased() || original.dropFirst() == original.dropFirst().lowercased()),

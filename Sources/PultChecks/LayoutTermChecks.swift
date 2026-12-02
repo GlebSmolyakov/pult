@@ -24,6 +24,12 @@ final class LayoutTokenFixture {
     var learning: LayoutLearning?
     var known: (String, LayoutLanguage) -> Bool = { _, _ in false }
     var reason: LayoutCandidate.ConversionReason?
+    var earlyEnabled = false
+    var earlyVeto: LayoutEarlySwitch.Veto = .unavailable
+    var auto = true
+    var excluded = false
+    var secure = false
+    var earlyLengths: [Int] = []
     init(table: LayoutTable, language: LayoutLanguage) { self.table = table; self.language = language }
     func type(_ text: String) throws {
         for stroke in try require(table.strokes(for: text, in: language)) {
@@ -32,11 +38,28 @@ final class LayoutTokenFixture {
     }
     func type(_ stroke: LayoutStroke) {
         let source = language
+        let wasEarly = state.earlyPrefix != nil
         learning?.continued(by: stroke, table: table)
         let input = state.learningInput(current: source, table: table)?.ending(with: stroke, language: source, table: table)
         let word = state.keyDown(stroke.code, flags: stroke.flags, table: table, language: source)
         self.text += table.string([stroke], in: source)
+        if earlyEnabled, word == nil,
+           let candidate = LayoutEarlySwitch.candidate(state.earlyWord, current: source, table: table, vocabulary: vocabulary, auto: auto, excluded: excluded, secure: secure), LayoutEarlySwitch.permits(candidate, veto: earlyVeto) {
+            let prefix = state.word.strokes
+            self.text.removeLast()
+            let plan = LayoutCorrection(word: Array(prefix.dropLast()), boundary: LayoutReplayStroke(stroke), now: 0)
+            check(plan.perform(table: table, target: source.other, select: { self.language = source.other; return true }, send: { item in
+                if item.stroke.code == 51 { self.text.removeLast() }
+                else { self.text += item.text ?? self.table.string([item.stroke], in: self.language) }
+                return true
+            }))
+            self.text += table.string([stroke], in: source.other)
+            state.earlyCompleted(candidate.original, from: source, table: table)
+            learning?.automatic(word: candidate.original, language: source, separated: false, early: true)
+            earlyLengths.append(prefix.count)
+        }
         guard let word else { return }
+        if earlyEnabled, wasEarly { return }
         let key = table.string(LayoutDecision.wordStrokes(word, table: table), in: source)
         let rule = vocabulary?.action(for: key)
         guard let candidate = LayoutDecision.candidate(word, current: source, table: table, rule: rule) else { return }

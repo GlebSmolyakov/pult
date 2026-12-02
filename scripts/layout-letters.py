@@ -19,16 +19,16 @@ TARGET_SCORE = -7.5
 MARGIN = 1.0
 
 
-def russian_words():
+def localized_words(language):
     paths = set()
     for pattern in [
-        "/System/Library/CoreServices/*.app/Contents/Resources/ru.lproj/*.strings",
-        "/System/Library/Frameworks/*.framework/Resources/ru.lproj/*.strings",
-        "/System/Library/Frameworks/*.framework/Versions/*/Resources/ru.lproj/*.strings",
-        "/System/Library/PrivateFrameworks/*.framework/Resources/ru.lproj/*.strings",
-        "/System/Library/PrivateFrameworks/*.framework/Versions/*/Resources/ru.lproj/*.strings",
+        "/System/Library/CoreServices/*.app/Contents/Resources/{language}.lproj/*.strings",
+        "/System/Library/Frameworks/*.framework/Resources/{language}.lproj/*.strings",
+        "/System/Library/Frameworks/*.framework/Versions/*/Resources/{language}.lproj/*.strings",
+        "/System/Library/PrivateFrameworks/*.framework/Resources/{language}.lproj/*.strings",
+        "/System/Library/PrivateFrameworks/*.framework/Versions/*/Resources/{language}.lproj/*.strings",
     ]:
-        paths.update(glob.glob(pattern))
+        paths.update(glob.glob(pattern.format(language=language)))
     words = collections.Counter()
     for path in sorted(paths):
         data = pathlib.Path(path).read_bytes()
@@ -42,8 +42,12 @@ def russian_words():
             values = re.findall(r'=\s*"((?:\\.|[^"\\])*)"\s*;', text)
         for value in values:
             if isinstance(value, str):
-                words.update(re.findall("[а-яё]+", value.lower()))
+                words.update(re.findall("[а-яё]+" if language == "ru" else "[a-z]+", value.lower()))
     return words, len(paths)
+
+
+def russian_words():
+    return localized_words("ru")
 
 
 def held_out(word):
@@ -119,10 +123,31 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--samples", type=pathlib.Path)
+    parser.add_argument("--early-write", action="store_true")
+    parser.add_argument("--early-samples", type=pathlib.Path)
     args = parser.parse_args()
     english = collections.Counter(word.lower() for word in pathlib.Path("/usr/share/dict/words").read_text().splitlines() if re.fullmatch("[A-Za-z]+", word))
     russian, files = russian_words()
     tables = {"en": counts(english, "en"), "ru": counts(russian, "ru")}
+    if args.early_write or args.early_samples:
+        starts = {language: collections.Counter(word[:3] for word in words if len(word) >= 3 and not held_out(word)) for language, words in [("en", english), ("ru", russian)]}
+        if args.early_write:
+            lines = ["import Foundation", "", "extension LayoutLetters {"]
+            for language, name in [("en", "englishStarts"), ("ru", "russianStarts")]:
+                lines.append("    static let " + name + ": [String: UInt32] = [")
+                entries = [json.dumps(word, ensure_ascii=False) + ": " + str(count) for word, count in sorted(starts[language].items())]
+                for offset in range(0, len(entries), 6):
+                    lines.append("        " + ", ".join(entries[offset:offset + 6]) + ",")
+                lines.append("    ]")
+            lines.append("}")
+            (ROOT / "Sources/LayoutModule/LayoutEarlyLetterCounts.swift").write_text("\n".join(lines) + "\n")
+        if args.early_samples:
+            frequent_en, en_files = localized_words("en")
+            samples = {"english": sorted(english), "russian": sorted(russian), "frequent_english": [word for word, _ in frequent_en.most_common(1000)], "frequent_russian": [word for word, _ in russian.most_common(1000)], "heldout_english": sorted(word for word in english if held_out(word)), "heldout_russian": sorted(word for word in russian if held_out(word))}
+            args.early_samples.parent.mkdir(parents=True, exist_ok=True)
+            args.early_samples.write_text(json.dumps(samples, ensure_ascii=False))
+            print(json.dumps({"early_samples": str(args.early_samples), "russian_files": files, "english_files": en_files, "sizes": {name: len(words) for name, words in samples.items()}}, ensure_ascii=False))
+        return
     commands, identifiers = negative_words(english)
     negatives = sorted(set(commands + identifiers))
     positives = sorted(word for word in russian if held_out(word) and len(word) >= 4)

@@ -119,6 +119,13 @@ public final class LayoutVocabulary {
         lock.lock(); defer { lock.unlock() }
         return storage.rules[Self.key(word)]?.action
     }
+    public func keepsPrefix(_ prefix: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let prefix = Self.key(prefix)
+        return storage.rules.contains { key, rule in
+            rule.action == .keep && (key.hasPrefix(prefix) || prefix.hasPrefix(key))
+        }
+    }
     public func add(_ word: String, action: LayoutRuleAction) {
         lock.lock(); defer { lock.unlock() }
         guard Self.valid(word) else { return }

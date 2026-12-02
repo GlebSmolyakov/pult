@@ -37,6 +37,10 @@ func makeStore() throws -> ClipStore {
 }
 
 MainActor.assumeIsolated {
+    if CommandLine.arguments.dropFirst().first == "--early-switch-benchmark" {
+        do { try layoutEarlySwitchBenchmark(live: CommandLine.arguments.contains("--live")); exit(0) }
+        catch { print("early switch benchmark: \(error)"); exit(1) }
+    }
     if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--layout-letters-benchmark" {
         do { try layoutLetterBenchmark(CommandLine.arguments[2]); exit(0) }
         catch { print("layout benchmark: \(error)"); exit(1) }

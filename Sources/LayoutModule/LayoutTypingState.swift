@@ -16,6 +16,8 @@ public struct LayoutTypingState {
         }
     }
     public private(set) var word = LayoutWordState()
+    public private(set) var earlyPrefix: String?
+    private var earlyClosed = false
     public private(set) var strokes: [LayoutStroke] = []
     public private(set) var overflowed = false
     public var mixedLayout: Bool { word.mixedLayout }
@@ -106,6 +108,7 @@ public struct LayoutTypingState {
     }
     public func maySubstitute(_ next: LayoutStroke) -> Bool { Self.maySubstitute(strokes.last, next) }
     @discardableResult public mutating func keyDown(_ stroke: LayoutStroke, letter: Bool, neutral: Bool = false, text: Bool = true, boundary: Bool = false, literal: String? = nil, language: LayoutLanguage? = nil, contextLetter: Bool? = nil) -> [LayoutStroke]? {
+        if earlyClosed && !boundary && ![49, 36, 48].contains(stroke.code) { earlyPrefix = nil; earlyClosed = false }
         lastKeyDown = stroke
         if maySubstitute(stroke) { reset(reason: .substitution); return nil }
         if stroke.code == 51 {
@@ -115,6 +118,8 @@ public struct LayoutTypingState {
             if !contextHistory.isEmpty { contextHistory.removeLast() }
             else { contextPrefix = ContextPrefix(value: .unknown, inWord: true) }
             if word.strokes.isEmpty {
+                earlyPrefix = nil
+                earlyClosed = false
                 if hadWord { changed(.backspace) }
                 if contextCompacted || (contextHistory.last.map({ !$0.boundary }) ?? false) { reportContextLimit(); word.blockPrefix() }
                 else if !mixedLayout { word.reset() }
@@ -122,6 +127,7 @@ public struct LayoutTypingState {
             return nil
         }
         if [49, 36, 48].contains(stroke.code) || boundary {
+            if earlyPrefix != nil { earlyClosed = true }
             if ![36, 48].contains(stroke.code) {
                 appendContext(stroke, language: language, letter: contextLetter ?? letter, boundary: true)
             }
@@ -168,6 +174,8 @@ public struct LayoutTypingState {
         literals.append(literal)
     }
     public mutating func reset(reason: LayoutEmptyWordReason = .invalidated) {
+        earlyPrefix = nil
+        earlyClosed = false
         if !strokes.isEmpty || !contextHistory.isEmpty || word.blocked || mixedLayout { changed(reason) }
         wordDiagnosticReported = false
         word.reset()
@@ -369,6 +377,8 @@ public struct LayoutTypingState {
         return LearningInput(word: word, tokenLength: token.count, closed: replacement.trailingSpace || !replacement.tail.isEmpty, separated: replacement.trailingSpace || replacement.tail.contains { [49, 36, 48].contains($0.stroke.code) })
     }
     public mutating func manualCompleted(_ replacement: LayoutReplacement, table: LayoutTable, keepQuotes: Bool = true) {
+        earlyPrefix = nil
+        earlyClosed = false
         let start = strokes.count - replacement.word.count - replacement.tail.count - (replacement.trailingSpace ? 1 : 0)
         let contextStart = contextHistory.count - replacement.word.count - replacement.tail.count - (replacement.trailingSpace ? 1 : 0)
         if replacement.translatesQuotes {
@@ -393,5 +403,18 @@ public struct LayoutTypingState {
             updateBoundaries(replacement.tail, start: start + replacement.word.count, contextStart: contextStart + replacement.word.count, target: replacement.target, table: table)
         }
         word.reset()
+    }
+    public var earlyWord: [LayoutStroke] {
+        guard earlyPrefix == nil, !word.blocked, !mixedLayout, !overflowed, !word.strokes.isEmpty else { return [] }
+        let start = strokes.count - word.strokes.count
+        guard start >= 0, start == 0 || strokes[start - 1].code == 49 else { return [] }
+        return word.strokes
+    }
+    public mutating func earlyCompleted(_ prefix: String, from source: LayoutLanguage, table: LayoutTable) {
+        let active = word.strokes
+        updateLiterals(active, start: strokes.count - active.count, target: source.other, table: table)
+        updateContext(active, start: contextHistory.count - active.count, target: source.other, table: table)
+        earlyPrefix = prefix
+        earlyClosed = false
     }
 }

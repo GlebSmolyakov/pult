@@ -18,9 +18,9 @@ public struct LayoutDecisionDeadline {
         started = false
         deadline = now() + Self.interval
     }
-    public mutating func start(id: UUID) -> Bool {
+    public mutating func start(id: UUID, keepDeadline: Bool = false) -> Bool {
         guard self.id == id, !expired else { return false }
-        started = true
+        started = !keepDeadline
         return true
     }
     public mutating func cancel() { id = nil }

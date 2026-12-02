@@ -54,6 +54,7 @@ public final class LayoutModule {
         let token: Int
         let pid: pid_t?
         var command = false
+        var early = false
         var learningInput: LayoutTypingState.LearningInput?
         var applying = false
         var plan: LayoutCorrection
@@ -445,9 +446,11 @@ public final class LayoutModule {
         let wordDiagnosticReported = state.wordDiagnosticReported
         let previousCount = state.word.strokes.count
         let previouslyBlocked = state.word.blocked
+        let earlyWord = state.earlyPrefix != nil
         let word = state.keyDown(code, flags: flags, table: table, language: language, literal: literal, keepQuotes: keepQuotes)
         diagnostics.keyDown(code, flags: flags, boundary: table.isBoundary(stroke), previousCount: previousCount, previouslyBlocked: previouslyBlocked, word: state.word, overflowed: !overflowed && state.overflowed)
         if let word = command ?? word, correction == nil {
+            if earlyWord { return true }
             if word.isEmpty, wordDiagnosticReported { learning.cancel(); return true }
             if ineligible.event == .mixedLayout {
                 learning.cancel()
@@ -481,6 +484,20 @@ public final class LayoutModule {
             learning.cancel()
             LayoutDiagnostics.emit(.correctionFailedSend)
         }
+        if word == nil, correction == nil, !pending, state.earlyPrefix == nil, !state.word.blocked, !state.mixedLayout, !state.overflowed,
+           let candidate = LayoutEarlySwitch.candidate(state.earlyWord, current: language, table: table, vocabulary: settings.layoutVocabulary, auto: auto, excluded: excludedIDs.contains(LayoutFrontmost.shared.bundleID ?? "")),
+           let trigger = event.copy() {
+            let prefix = state.word.strokes
+            let job = PendingCorrection(candidate: candidate, token: generation, pid: LayoutFrontmost.shared.pid, early: true, plan: LayoutCorrection(word: Array(prefix.dropLast()), boundary: LayoutReplayStroke(stroke), now: ProcessInfo.processInfo.systemUptime))
+            armWatchdog()
+            correction = job
+            decisionDeadline.begin(id: job.id)
+            tapShutdown.wake(after: LayoutDecisionDeadline.interval)
+            let operation = eventQueue.begin(target: target, trigger: trigger)
+            DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 0.04) { [weak self] in self?.releaseCorrection(id: job.id, operation: operation) }
+            DispatchQueue.main.async { [weak self] in self?.decide(id: job.id) }
+            return false
+        }
         return true
     }
     private func boundarySkipped(_ event: LayoutLogEvent) {
@@ -500,6 +517,7 @@ public final class LayoutModule {
         guard job.token == generation, pending, operation == self.operation else { cancelPending(reason: .correctionStale); return }
         if let reason = correctionCancellation() { cancelPending(reason: reason); return }
         guard job.plan.release(now: ProcessInfo.processInfo.systemUptime) else { return }
+        if job.early { correction = nil; finishPending(); return }
         LayoutDiagnostics.emit(.released)
         if job.plan.cancelled { LayoutDiagnostics.emit(.correctionBoundary); LayoutDiagnostics.emit(.correctionFailedStale) }
         correction = job.plan.cancelled ? nil : job
@@ -509,41 +527,56 @@ public final class LayoutModule {
     }
     private func decide(id: UUID) {
         lock.lock()
-        guard !tapShutdown.isRequested, decisionDeadline.start(id: id) else {
+        guard let job = correction, job.id == id, let decisionTable = table else { LayoutDiagnostics.emit(.correctionFailedStale); lock.unlock(); return }
+        guard !tapShutdown.isRequested, decisionDeadline.start(id: id, keepDeadline: job.early) else {
             tapShutdown.wake()
             lock.unlock()
             return
         }
-        guard let job = correction, job.id == id, let decisionTable = table else { LayoutDiagnostics.emit(.correctionFailedStale); lock.unlock(); return }
         let previousContext = state.previousWordContext(before: job.plan)
         lock.unlock()
         var answers: [LayoutLanguage: Bool] = [:]
         let rule = LayoutDecision.rule(for: job.candidate.original, command: job.command, vocabulary: settings.layoutVocabulary)
-        let decision = job.command ? (reason: rule == .keep ? nil : LayoutCandidate.ConversionReason.knownWord, suffix: [LayoutReplayStroke](), rejection: Optional<LayoutLogEvent>.none) : LayoutDecision.conversion(job.plan.word, current: job.candidate.language, table: decisionTable, rule: rule, vocabulary: settings.layoutVocabulary, previousContext: previousContext) { [self] text, language in
-            let known = dictionaryCache.known(text, language: language) {
-                guard let dictionary = dictionaries[language] else { return false }
-                return NSSpellChecker.shared.checkSpelling(of: text, startingAt: 0, language: dictionary, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+        let decision: (reason: LayoutCandidate.ConversionReason?, suffix: [LayoutReplayStroke], rejection: LayoutLogEvent?)
+        if job.early {
+            let prefix = job.candidate.original.lowercased()
+            let completions = dictionaries[job.candidate.language].flatMap { dictionary in
+                NSSpellChecker.shared.completions(forPartialWordRange: NSRange(location: 0, length: prefix.utf16.count), in: prefix, language: dictionary, inSpellDocumentWithTag: 0)
             }
-            answers[language] = known
-            return known
+            let allowed = LayoutEarlySwitch.permits(job.candidate, veto: LayoutEarlySwitch.veto(completions))
+            decision = (allowed ? .letters : nil, [], nil)
+        } else {
+            decision = job.command ? (reason: rule == .keep ? nil : LayoutCandidate.ConversionReason.knownWord, suffix: [LayoutReplayStroke](), rejection: Optional<LayoutLogEvent>.none) : LayoutDecision.conversion(job.plan.word, current: job.candidate.language, table: decisionTable, rule: rule, vocabulary: settings.layoutVocabulary, previousContext: previousContext) { [self] text, language in
+                let known = dictionaryCache.known(text, language: language) {
+                    guard let dictionary = dictionaries[language] else { return false }
+                    return NSSpellChecker.shared.checkSpelling(of: text, startingAt: 0, language: dictionary, wrap: false, inSpellDocumentWithTag: 0, wordCount: nil).location == NSNotFound
+                }
+                answers[language] = known
+                return known
+            }
         }
         let reason = decision.reason
         lock.lock(); defer { lock.unlock() }
+        if job.early { releaseKeyboardIfNeeded() }
         guard var active = correction, active.id == id else { LayoutDiagnostics.emit(.correctionFailedStale); return }
+        if active.early, !decisionDeadline.start(id: id) { tapShutdown.wake(); return }
         if let reason = correctionCancellation() { cancelPending(reason: reason); return }
         active.plan.preserveWordSuffix(decision.suffix)
         if !decision.suffix.isEmpty { active.learningInput = nil }
         correction = active
-        if reason == nil {
-            if let rejection = decision.rejection { LayoutDiagnostics.emit(rejection) }
-            else if answers[active.candidate.language] == true { LayoutDiagnostics.emit(.dictionaryOriginalWord) }
-            else if answers[active.candidate.language.other] == false { LayoutDiagnostics.emit(.dictionaryAlternateUnknown) }
-            else { LayoutDiagnostics.emit(.dictionaryNo) }
+        let earlyAllowed = !active.early || LayoutEarlySwitch.candidate(state.earlyWord, current: active.candidate.language, table: decisionTable, vocabulary: settings.layoutVocabulary, auto: auto, excluded: excludedIDs.contains(LayoutFrontmost.shared.bundleID ?? ""), secure: IsSecureEventInputEnabled()) != nil
+        if reason == nil || !earlyAllowed {
+            if !active.early {
+                if let rejection = decision.rejection { LayoutDiagnostics.emit(rejection) }
+                else if answers[active.candidate.language] == true { LayoutDiagnostics.emit(.dictionaryOriginalWord) }
+                else if answers[active.candidate.language.other] == false { LayoutDiagnostics.emit(.dictionaryAlternateUnknown) }
+                else { LayoutDiagnostics.emit(.dictionaryNo) }
+            }
             correction = nil
             if pending { finishPending() }
             return
         }
-        LayoutDiagnostics.emit(reason == .pairList ? .convertByPairList : (reason == .letters ? .convertByLetters : .convert))
+        LayoutDiagnostics.emit(active.early ? .earlySwitch : (reason == .pairList ? .convertByPairList : (reason == .letters ? .convertByLetters : .convert)))
         if !pending { eventQueue.begin(target: target) }
         let operation = self.operation
         correction?.applying = true
@@ -557,26 +590,31 @@ public final class LayoutModule {
         correction = nil
         LayoutDiagnostics.emit(failure?.correctionEvent ?? .applied)
         if replaced {
-            if let table { state.correctionCompleted(active.plan, from: active.candidate.language, table: table, command: active.command) }
-            if !active.command, let input = active.learningInput {
-                learning.automatic(word: input.word, language: active.candidate.language, tokenLength: input.tokenLength, separated: input.separated)
-                if let table {
-                    for item in active.plan.tail { learning.continued(by: item.stroke, table: table) }
-                }
-            } else { learning.cancel() }
+            if active.early {
+                state.earlyCompleted(active.candidate.original, from: active.candidate.language, table: decisionTable)
+                learning.automatic(word: active.candidate.original, language: active.candidate.language, separated: false, early: true)
+            } else if let table { state.correctionCompleted(active.plan, from: active.candidate.language, table: table, command: active.command) }
+            if !active.early {
+                if !active.command, let input = active.learningInput {
+                    learning.automatic(word: input.word, language: active.candidate.language, tokenLength: input.tokenLength, separated: input.separated)
+                    if let table {
+                        for item in active.plan.tail { learning.continued(by: item.stroke, table: table) }
+                    }
+                } else { learning.cancel() }
+            }
         } else { learning.cancel(); state.reset(reason: .correction); diagnostics.reset(.correction) }
         let recipient = eventQueue.target
         if let trigger = takeQueuedTrigger(operation: operation, current: target), recipient == target {
             if replaced, !IsSecureEventInputEnabled() {
                 var replay = LayoutBoundaryReplay()
-                if let text = replay.rendered(active.plan.boundary, table: decisionTable, target: active.candidate.language.other).text {
+                if let text = active.early ? decisionTable.string([active.plan.boundary.stroke], in: active.candidate.language.other) : replay.rendered(active.plan.boundary, table: decisionTable, target: active.candidate.language.other).text {
                     let characters = Array(text.utf16)
                     trigger.keyboardSetUnicodeString(stringLength: characters.count, unicodeString: characters)
                 }
             }
             post(trigger, pid: active.pid)
         }
-        finishPending(retyping: replaced ? active.candidate.language.other : nil, source: active.candidate.language, closing: [active.plan.boundary] + active.plan.tail)
+        finishPending(retyping: replaced ? active.candidate.language.other : nil, source: active.candidate.language, closing: active.early ? [] : [active.plan.boundary] + active.plan.tail, early: active.early)
     }
     private func replayFailure(token: Int, pid: Int32?, language: LayoutLanguage) -> LayoutReplayFailure? {
         guard let pid, LayoutFrontmost.authorize(pid) else { return .app }
@@ -643,7 +681,7 @@ public final class LayoutModule {
         let learningInput = state.learningInput(current: language, table: table)
         let keepQuotes = keepQuotes
         let excluded = excludedIDs.contains(bundleID ?? "")
-        LayoutDiagnostics.emit(state.word.undo == nil ? .toggle : .undo)
+        LayoutDiagnostics.emit(state.word.undo == nil && state.earlyPrefix == nil ? .toggle : .undo)
         armWatchdog()
         let operation = eventQueue.begin(target: target)
         let token = generation
@@ -863,7 +901,7 @@ public final class LayoutModule {
         }
         if Thread.isMainThread { deliver() } else { DispatchQueue.main.async(execute: deliver) }
     }
-    private func finishPending(retyping language: LayoutLanguage? = nil, source: LayoutLanguage? = nil, closing: [LayoutReplayStroke] = []) {
+    private func finishPending(retyping language: LayoutLanguage? = nil, source: LayoutLanguage? = nil, closing: [LayoutReplayStroke] = [], early: Bool = false) {
         guard Thread.isMainThread else { return }
         guard !tapShutdown.isRequested else { tapShutdown.wake(); return }
         guard !IsSecureEventInputEnabled() else { invalidate(resetReason: .secure); return }
@@ -894,7 +932,8 @@ public final class LayoutModule {
                 let stroke = LayoutStroke(UInt16(event.getIntegerValueField(.keyboardEventKeycode)), flags: event.flags).preservingQuote(table: table, language: source, enabled: keepQuotes, literal: retainedLiteral(event, table: table))
                 let literal = retainedLiteral(event, table: table) ?? (table.isBoundary(stroke) || stroke.keepsQuote ? table.string([stroke], in: source) : nil)
                 var next = replay
-                let item = next.rendered(LayoutReplayStroke(stroke, text: literal), table: table, target: language)
+                let queued = LayoutReplayStroke(stroke, text: literal)
+                let item = early ? LayoutEarlySwitch.rendered(queued, table: table, target: language) : next.rendered(queued, table: table, target: language)
                 if event.type == .keyDown { replay = next }
                 if let text = item.text {
                     let units = Array(text.utf16)

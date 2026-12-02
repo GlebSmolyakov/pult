@@ -12,6 +12,7 @@ public final class LayoutLearning {
         var converted: Bool
         var closed: Bool
         var separated: Bool
+        var prefix: String? = nil
     }
     private var outcome: Outcome?
     private let vocabulary: LayoutVocabulary
@@ -67,9 +68,9 @@ public final class LayoutLearning {
         self.outcome = outcome
         return false
     }
-    public func automatic(word: String, language: LayoutLanguage, tokenLength: Int? = nil, separated: Bool = true) {
+    public func automatic(word: String, language: LayoutLanguage, tokenLength: Int? = nil, separated: Bool = true, early: Bool = false) {
         let length = tokenLength ?? word.count
-        outcome = Self.eligible(word) && length <= 30 ? Outcome(word: word, tokenLength: length, language: language, automatic: true, converted: true, closed: true, separated: separated) : nil
+        outcome = Self.eligible(word) && length <= 30 ? Outcome(word: word, tokenLength: length, language: language, automatic: true, converted: true, closed: !early, separated: separated, prefix: early ? word : nil) : nil
     }
     public func manual(word: String, source: LayoutLanguage, target: LayoutLanguage, excluded: Bool = false, closed: Bool = false, tokenLength: Int? = nil, separated: Bool = false, known: @escaping (String) -> Bool) {
         let length = tokenLength ?? word.count
@@ -95,7 +96,7 @@ public final class LayoutLearning {
         settle { [vocabulary, report] in
             let event: LayoutLearningEvent?
             if outcome.automatic {
-                event = outcome.converted ? vocabulary.leftUnchanged(outcome.word, action: .keep) : vocabulary.signal(outcome.word, action: .keep)
+                event = outcome.converted ? vocabulary.leftUnchanged(outcome.prefix ?? outcome.word, action: .keep) : vocabulary.signal(outcome.prefix ?? outcome.word, action: .keep)
             } else if outcome.converted, let known = outcome.known, !known(outcome.word) {
                 event = vocabulary.signal(outcome.word, action: .convert)
             } else if !outcome.converted {

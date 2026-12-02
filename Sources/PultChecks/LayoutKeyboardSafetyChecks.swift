@@ -49,6 +49,20 @@ func layoutKeyboardSafetyChecks() throws {
     check(!deadline.expired)
     expectEqual(queue.finish(operation: normalOperation, current: target), [49, 3])
 
+    let early = UUID()
+    now = 22
+    deadline.begin(id: early)
+    let earlyOperation = queue.begin(target: target, trigger: 4)
+    now = 22.001
+    check(deadline.start(id: early, keepDeadline: true))
+    now = 22.149
+    check(!deadline.expired)
+    check(deadline.start(id: early))
+    now = 22.151
+    check(!deadline.expired)
+    check(deadline.remaining == nil)
+    expectEqual(queue.finish(operation: earlyOperation, current: target), [4])
+
     let retainedOperation = retained.begin([10, 11], recipient: LayoutActivation(pid: 100, epoch: 1))!
     queue.begin(target: target, trigger: 12)
     check(queue.append(13))
@@ -106,12 +120,13 @@ func layoutKeyboardSafetyChecks() throws {
     check(!shutdown.isRequested)
     expectEqual(input.receive(type: .keyDown, passthrough: 1, bypass: shutdown.isRequested) { 2 }, 2)
     expectEqual(acquisitions, 1)
-    layoutBlockedMainDeadlineChecks()
+    layoutBlockedMainDeadlineChecks(early: false)
+    layoutBlockedMainDeadlineChecks(early: true)
     layoutSupersededTerminationChecks()
     try layoutResponsiveMainChecks()
 }
 
-private func layoutBlockedMainDeadlineChecks() {
+private func layoutBlockedMainDeadlineChecks(early: Bool) {
     let gate = LayoutTapShutdown()
     let ready = DispatchSemaphore(value: 0)
     let serviced = DispatchSemaphore(value: 0)
@@ -120,6 +135,9 @@ private func layoutBlockedMainDeadlineChecks() {
     var now: TimeInterval = 30
     var delivered: [Int] = []
     var onTap = false
+    var started = false
+    var lateResultRejected = false
+    var nextJobPreserved = false
     let thread = Thread {
         let loop = CFRunLoopGetCurrent()!
         let keepAlive = CFRunLoopTimerCreateWithHandler(nil, CFAbsoluteTimeGetCurrent() + 60, 60, 0, 0) { _ in }
@@ -130,14 +148,24 @@ private func layoutBlockedMainDeadlineChecks() {
         })
         var queue = LayoutEventQueue<Int>()
         var retained = LayoutRetainedQueue<Int>()
-        queue.begin(target: LayoutEventTarget(pid: 100, generation: 1), trigger: 49)
+        let target = LayoutEventTarget(pid: 100, generation: 1)
+        let operation = queue.begin(target: target, trigger: 49)
         _ = queue.append(30)
         _ = queue.append(31)
-        deadline.begin(id: UUID())
+        let id = UUID()
+        deadline.begin(id: id)
+        if early { started = deadline.start(id: id, keepDeadline: true) }
         gate.connect(loop: loop) {
             if deadline.expired {
                 onTap = !Thread.isMainThread
                 LayoutEmergencyRelease.drain(queue: &queue, retained: &retained, secure: { false }) { event, _ in delivered.append(event) }
+                deadline.cancel()
+                lateResultRejected = !deadline.start(id: id) && queue.finish(operation: operation, current: target) == nil
+                let nextID = UUID()
+                deadline.begin(id: nextID)
+                let nextOperation = queue.begin(target: target, trigger: 32)
+                nextJobPreserved = !deadline.start(id: id) && queue.finish(operation: operation, current: target) == nil
+                    && queue.finish(operation: nextOperation, current: target) == [32]
                 deadline.cancel()
             }
             serviced.signal()
@@ -149,6 +177,7 @@ private func layoutBlockedMainDeadlineChecks() {
     }
     thread.start()
     check(ready.wait(timeout: .now() + 5) == .success)
+    expectEqual(started, early)
     timeLock.lock(); now = 30.149; timeLock.unlock()
     gate.wake()
     check(serviced.wait(timeout: .now() + 5) == .success)
@@ -158,6 +187,8 @@ private func layoutBlockedMainDeadlineChecks() {
     check(serviced.wait(timeout: .now() + 5) == .success)
     expectEqual(delivered, [49, 30, 31])
     check(onTap)
+    check(lateResultRejected)
+    check(nextJobPreserved)
     let cancelled = DispatchSemaphore(value: 0)
     gate.begin()
     gate.cancel(after: {}, completion: { cancelled.signal() })
