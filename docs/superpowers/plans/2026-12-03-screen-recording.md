@@ -463,7 +463,7 @@ public protocol VideoSampleWriter: AnyObject {
     func start(url: URL, width: Int, height: Int) throws
     func appendVideo(_ sample: CMSampleBuffer) -> Bool
     func appendAudio(_ sample: CMSampleBuffer) -> Bool
-    func finish() async throws
+    func finish(at end: CMTime) async throws
     func cancel()
 }
 public enum VideoRecorderError: Error, Equatable { case empty, writerFailed }
@@ -484,7 +484,7 @@ public final class AssetVideoWriter: VideoSampleWriter
 - В ролик идут только кадры со статусом `SCFrameStatus.complete`, пустые и повторы пропускаются: частота кадров переменная, файл маленький.
 - Звук до первого кадра отбрасывается. От первого кадра до стопа звуковая дорожка без дыр, в одном формате — 48 кГц, моно, Float32. Пока микрофон не открыт, рекордер на каждом кадре дописывает сгенерированную тишину до текущего времени. Открытый микрофон переводится в этот формат через `AVAudioConverter`; пока он выключен, выборки обнуляются с тем же временем.
 - Громкость — `VoiceAuraLevel.level` по переведённым выборкам, только пока микрофон включён.
-- `stop()`: остановить источник, дописать тишину до последнего кадра, закрыть входы, `finish()`; длительность = PTS последнего кадра − PTS первого. Ни одного кадра → `cancel()` и `VideoRecorderError.empty`.
+- `stop()`: остановить источник, дописать тишину до момента стопа, закрыть входы, `finish(at: stoppedAt)`; кадры и звук позже стопа в ролик не идут; длительность = момент стопа − PTS первого кадра. Ни одного кадра → `cancel()` и `VideoRecorderError.empty`.
 
 - [ ] **Step 1: Write the failing test** — `videoRecorderChecks()` с подменами `FakeSource` (отдаёт синтетические `CMSampleBuffer`: кадры 1280×720 со статусом в вложении, звук 48 кГц стерео Int16) и `FakeWriter` (копит выборки):
 ```swift
