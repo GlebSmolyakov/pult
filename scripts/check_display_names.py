@@ -6,6 +6,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OLD_NAME = re.compile(r"[Пп]ульт|[Pp]ult")
 INTERNAL_LITERALS = {
+    "Sources/BrathProtocol/BrathEvent.swift": {r"local.pult.brath.\(rawValue)"},
+    "Sources/BrathProtocol/BrathEventSender.swift": {"Pult Brath events"},
     "Sources/ClipboardModule/ClipStore.swift": {"Pult"},
     "Sources/ClipboardModule/CopyLessImporter.swift": {"Screenshots/.pult-import"},
     "Sources/LayoutModule/LayoutDiagnostics.swift": {"Pult layout diagnostics"},
