@@ -17,6 +17,17 @@ public final class LayoutModule {
     private let settings: PultSettings
     private let lock = LayoutTapLock()
     private let tapInput: LayoutTapInput
+    private let spaceHoldCenter: SpaceHoldCenter
+    private let spaceHoldNow: () -> TimeInterval
+    private let spaceHoldScheduler: LayoutSpaceHold.Scheduler?
+    private lazy var spaceHold = LayoutSpaceHold(center: spaceHoldCenter, now: spaceHoldNow, schedule: spaceHoldScheduler, serialize: { [weak self] work in
+        guard let self else { return }
+        self.lock.lock(); defer { self.lock.unlock() }
+        self.releaseKeyboardIfNeeded()
+        work()
+    }, secure: { IsSecureEventInputEnabled() }, pipeline: { [weak self] event in
+        self?.receiveAfterSpace(event.type, event) != nil
+    }, send: { event, pid in event.postToPid(pid) })
     private var inputContext = false
     private var table: LayoutTable?
     private var tap: CFMachPort?
@@ -73,14 +84,17 @@ public final class LayoutModule {
     private var retainedQueue = LayoutRetainedQueue<CGEvent>()
     private var activationGate = LayoutActivationGate()
     private var sourceAfterActivationReplay = false
-    public init(settings: PultSettings = .shared, hotkeys: HotkeyCenter = .shared) {
+    public init(settings: PultSettings = .shared, hotkeys: HotkeyCenter = .shared, spaceHoldCenter: SpaceHoldCenter = .shared, spaceHoldNow: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, spaceHoldScheduler: LayoutSpaceHold.Scheduler? = nil) {
         self.settings = settings; self.hotkeys = hotkeys
+        self.spaceHoldCenter = spaceHoldCenter
+        self.spaceHoldNow = spaceHoldNow
+        self.spaceHoldScheduler = spaceHoldScheduler
         tapInput = LayoutTapInput(lock: lock)
         lock.beforeLock = { if Thread.isMainThread { _ = LayoutTable.current() } }
         lock.stateIsActive = { [weak self] in self?.hasMouseState ?? false }
     }
     private var hasMouseState: Bool {
-        inputContext || state.hasCaseCycle || state.mixedLayout || !state.strokes.isEmpty || state.overflowed || !state.word.strokes.isEmpty || state.word.blocked || state.word.undo != nil || busy || selection != nil || manualApplying || retainedQueue.isPending || activationGate.waiting
+        spaceHold.hasPendingSpace || inputContext || state.hasCaseCycle || state.mixedLayout || !state.strokes.isEmpty || state.overflowed || !state.word.strokes.isEmpty || state.word.blocked || state.word.undo != nil || busy || selection != nil || manualApplying || retainedQueue.isPending || activationGate.waiting
     }
     public var status: String? {
         lock.lock(); defer { lock.unlock() }
@@ -91,6 +105,7 @@ public final class LayoutModule {
     }
     public func start() {
         guard settings.layoutEnabled, !stopped else { return }
+        spaceHold.setAvailable(false)
         settings.layoutVocabulary.importSeed()
         do { table = try LayoutTable.enabled() } catch { failure = error.localizedDescription; diagnostics.updateInactive(.noTable); return }
         _ = LayoutTable.current()
@@ -138,6 +153,7 @@ public final class LayoutModule {
         lock.lock(); stopped = true; lock.unlock()
         tapShutdown.finish()
         lock.lock()
+        spaceHold.setAvailable(false)
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         lock.unlock()
         retry?.invalidate()
@@ -234,6 +250,7 @@ public final class LayoutModule {
         }
         guard thread == nil else { return }
         guard permitted else {
+            spaceHold.setAvailable(false)
             LayoutDiagnostics.emit(.tapPermission)
             failure = "Раскладка: нужны Универсальный доступ и Мониторинг ввода"; onStatusChange?(); return
         }
@@ -248,6 +265,7 @@ public final class LayoutModule {
             self.lock.lock()
             LayoutDiagnostics.emit(port == nil ? .tapCreation : .tapCreated)
             self.tap = port
+            if port == nil { self.spaceHold.setAvailable(false) }
             self.failure = port == nil ? "Раскладка: перехватчик не создан" : nil
             self.tapLoop = CFRunLoopGetCurrent()
             self.tapShutdown.connect(loop: CFRunLoopGetCurrent()) { [weak self] in self?.serviceKeyboardSafety() }
@@ -268,7 +286,7 @@ public final class LayoutModule {
             }
             if self.tapShutdown.isRequested { self.serviceKeyboardSafety() }
             self.tapShutdown.disconnect()
-            self.lock.lock(); self.tap = nil; self.tapLoop = nil; self.thread = nil; self.lock.unlock()
+            self.lock.lock(); self.spaceHold.setAvailable(false); self.tap = nil; self.tapLoop = nil; self.thread = nil; self.lock.unlock()
         }
         self.thread = thread
         thread.name = "Pult layout events"
@@ -306,7 +324,7 @@ public final class LayoutModule {
             Self.markOwnEvent(event)
             event.postToPid(pid)
         }
-        if tapShutdown.isRequested { terminationReleased = true }
+        if tapShutdown.isRequested { spaceHold.setAvailable(false); terminationReleased = true }
     }
     private func receiveLocked(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         releaseKeyboardIfNeeded()
@@ -316,6 +334,7 @@ public final class LayoutModule {
             LayoutDiagnostics.emit(type == .tapDisabledByTimeout ? .tapTimeout : .tapUser)
             if pending { cancelPending() }
             invalidate(resetReason: .unsupported)
+            spaceHold.setAvailable(false)
             if let tap, !stopped { recoverTap(tap) }
             return Unmanaged.passUnretained(event)
         }
@@ -324,12 +343,12 @@ public final class LayoutModule {
             option.reconcileHeldKeys { CGEventSource.keyState(.hidSystemState, key: $0) }
         }
         option.observe(type, code: UInt16(event.getIntegerValueField(.keyboardEventKeycode)))
-        let allowOptionTap = !busy && !retainedQueue.isPending
         let mouseReset = LayoutMouseGesture.cancelsPending(type) && hasMouseState
         let before = generation
         defer { if mouseReset, generation != before { LayoutDiagnostics.emit(.click) } }
         updateInactive()
         if IsSecureEventInputEnabled() {
+            spaceHold.reset()
             option.reset(clearHeldKeys: true)
             retainedQueue.cancel()
             if !state.strokes.isEmpty || busy { LayoutDiagnostics.emit(.secureReset) }
@@ -338,6 +357,11 @@ public final class LayoutModule {
             diagnostics.reset(.secure)
             return Unmanaged.passUnretained(event)
         }
+        if spaceHold.receive(type, event, pid: LayoutFrontmost.shared.activation.retainedRecipient(for: event).pid) { return nil }
+        return receiveAfterSpace(type, event)
+    }
+    private func receiveAfterSpace(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
+        let allowOptionTap = !busy && !retainedQueue.isPending
         guard admitActivation(event) else { return Unmanaged.passUnretained(event) }
         if retainForReplay(event) { return nil }
         guard !stopped else { return Unmanaged.passUnretained(event) }
@@ -1055,12 +1079,14 @@ public final class LayoutModule {
         let recovered = LayoutTapRecovery.recover(permitted: { permitted }, enable: {
             CGEvent.tapEnable(tap: port, enable: true)
         }, enabled: { CGEvent.tapIsEnabled(tap: port) }, retire: { self.retireTap(port, permitted: permitted) })
+        spaceHold.setAvailable(recovered)
         if recovered { LayoutDiagnostics.emit(.tapEnabled); failure = nil; DispatchQueue.main.async { [weak self] in self?.onStatusChange?() } }
         return recovered
     }
     private func retireTap(_ port: CFMachPort, permitted knownPermission: Bool? = nil) {
         let permitted = knownPermission ?? lock.unlocked { AXIsProcessTrusted() && CGPreflightListenEventAccess() }
         guard tap == port else { return }
+        spaceHold.setAvailable(false)
         LayoutDiagnostics.emit(permitted ? .tapEnable : .tapPermission)
         invalidate()
         failure = permitted ? "Раскладка: перехватчик не включился" : "Раскладка: нужны Универсальный доступ и Мониторинг ввода"

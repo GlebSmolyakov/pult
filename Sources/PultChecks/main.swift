@@ -40,6 +40,7 @@ func makeStore() throws -> ClipStore {
 @MainActor let videoSuites: [(String, @MainActor () throws -> Void)] = [
     ("video", videoChecks),
     ("space hold", spaceHoldChecks),
+    ("layout space hold", layoutSpaceHoldChecks),
     ("voice aura", voiceAuraChecks),
     ("video settings", videoSettingsChecks),
     ("video history", videoHistoryChecks),
