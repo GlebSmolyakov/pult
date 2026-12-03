@@ -3,7 +3,7 @@ import PultSettingsUI
 import PultCore
 import BrathApp
 
-@MainActor private final class BrathHelperSpy: BrathHelperLaunching {
+@MainActor final class BrathHelperSpy: BrathHelperLaunching {
     var didTerminate: (() -> Void)?
     var launches = 0
     var pending: ((Bool) -> Void)?
@@ -103,6 +103,85 @@ import BrathApp
     broken.start()
     for _ in 0..<8 { brokenHelper.complete(false) }
     expectEqual(brokenHelper.launches, 4)
+
+    let heldHelper = BrathHelperSpy()
+    var heldQuits = 0
+    let held = BrathLauncher(enabled: true, now: { clock }, quit: { heldQuits += 1 }, helper: heldHelper)
+    held.start()
+    heldHelper.complete(true)
+    held.holdLaunches()
+    held.releaseLaunches()
+    expectEqual(heldHelper.launches, 1)
+    expectEqual(heldQuits, 0)
+    held.holdLaunches()
+    held.holdLaunches()
+    heldHelper.didTerminate?()
+    expectEqual(heldHelper.launches, 1)
+    held.releaseLaunches()
+    expectEqual(heldHelper.launches, 1)
+    held.releaseLaunches()
+    expectEqual(heldHelper.launches, 2)
+    held.releaseLaunches()
+    expectEqual(heldHelper.launches, 2)
+    heldHelper.complete(true)
+    for _ in 0..<2 {
+        held.holdLaunches()
+        heldHelper.didTerminate?()
+        held.releaseLaunches()
+        heldHelper.complete(true)
+    }
+    expectEqual(heldHelper.launches, 4)
+    held.holdLaunches()
+    heldHelper.didTerminate?()
+    held.releaseLaunches()
+    expectEqual(heldHelper.launches, 4)
+    clock += 3601
+    held.holdLaunches()
+    held.releaseLaunches()
+    expectEqual(heldHelper.launches, 5)
+
+    let enabledHelper = BrathHelperSpy()
+    let enabledHeld = BrathLauncher(enabled: false, quit: {}, helper: enabledHelper)
+    enabledHeld.holdLaunches()
+    enabledHeld.setEnabled(true)
+    enabledHeld.start()
+    expectEqual(enabledHelper.launches, 0)
+    enabledHeld.releaseLaunches()
+    expectEqual(enabledHelper.launches, 1)
+    enabledHelper.complete(true)
+
+    let disabledHelper = BrathHelperSpy()
+    let disabledHeld = BrathLauncher(enabled: false, quit: {}, helper: disabledHelper)
+    disabledHeld.holdLaunches()
+    disabledHeld.setEnabled(true)
+    disabledHeld.setEnabled(false)
+    disabledHeld.releaseLaunches()
+    expectEqual(disabledHelper.launches, 0)
+    enabledHeld.holdLaunches()
+    enabledHelper.didTerminate?()
+    enabledHeld.setEnabled(false)
+    enabledHeld.releaseLaunches()
+    expectEqual(enabledHelper.launches, 1)
+
+    let launchingHelper = BrathHelperSpy()
+    let launchingHeld = BrathLauncher(enabled: true, quit: {}, helper: launchingHelper)
+    launchingHeld.start()
+    launchingHeld.holdLaunches()
+    launchingHeld.releaseLaunches()
+    expectEqual(launchingHelper.launches, 1)
+    launchingHelper.complete(true)
+    expectEqual(launchingHelper.launches, 1)
+    launchingHeld.holdLaunches()
+    launchingHeld.releaseLaunches()
+    expectEqual(launchingHelper.launches, 1)
+
+    let rejectedHelper = BrathHelperSpy()
+    let rejected = BrathLauncher(enabled: true, quit: {}, helper: rejectedHelper)
+    rejected.holdLaunches()
+    rejected.start()
+    expectEqual(rejectedHelper.launches, 0)
+    rejected.releaseLaunches()
+    expectEqual(rejectedHelper.launches, 1)
 
     _ = NSApplication.shared
     let view = SettingsView(settings: PultSettings(defaults: defaults), clipboard: nil,

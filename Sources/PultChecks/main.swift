@@ -46,9 +46,19 @@ func makeStore() throws -> ClipStore {
     ("video history", videoHistoryChecks),
     ("video recorder", videoRecorderChecks),
     ("video selection", videoSelectionChecks),
+    ("video workflow", videoWorkflowChecks),
 ]
 
 MainActor.assumeIsolated {
+    let focusedSuites: [String: [(String, @MainActor () throws -> Void)]] = [
+        "--lifecycle-checks": [("lifecycle", lifecycleChecks)],
+        "--clipboard-snippet-checks": [("hotkeys", reviewHotkeyRegressions), ("snippet conflicts", reviewSnippetSaveConflicts), ("snippets", snippetChecks)]
+    ]
+    if let flag = CommandLine.arguments.dropFirst().first, let suites = focusedSuites[flag] {
+        for (name, body) in suites { do { try body() } catch { check(false, "\(name): \(error)") } }
+        print("\(checkCount) проверок, \(failureCount) упало")
+        exit(failureCount == 0 ? 0 : 1)
+    }
     if CommandLine.arguments.dropFirst().first == "--video-checks" {
         for (name, body) in videoSuites {
             do { try body() } catch { check(false, "\(name): \(error)") }

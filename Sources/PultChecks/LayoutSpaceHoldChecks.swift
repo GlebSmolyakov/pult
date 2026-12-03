@@ -40,7 +40,7 @@ import PultCore
     let held = LayoutSpaceHoldRig()
     try held.key(49, down: true, at: 0)
     expectEqual(held.deadline, 0.25)
-    held.fire(at: 0.25)
+    held.advance(to: 0.25)
     try held.key(49, down: false, at: 0.8)
     expectEqual(held.keys, [])
     expectEqual(held.mic, [true, false])
@@ -66,10 +66,62 @@ import PultCore
     let hiddenSecure = LayoutSpaceHoldRig()
     try hiddenSecure.key(49, down: true, at: 0)
     hiddenSecure.secure = true
-    hiddenSecure.fire(at: 0.25)
+    hiddenSecure.advance(to: 0.25)
     expectEqual(hiddenSecure.keys, ["↓49"])
     expectEqual(hiddenSecure.mic, [])
     expectEqual(hiddenSecure.pipelineKeys, [])
+
+    let secureDuringHold = LayoutSpaceHoldRig()
+    try secureDuringHold.key(49, down: true, at: 0)
+    secureDuringHold.advance(to: 0.25)
+    expectEqual(secureDuringHold.deadline, 0.5)
+    secureDuringHold.secure = true
+    secureDuringHold.advance(to: 0.5)
+    expectEqual(secureDuringHold.mic, [true, false])
+    check(secureDuringHold.timer == nil)
+
+    let missingRelease = LayoutSpaceHoldRig()
+    try missingRelease.key(49, down: true, at: 0)
+    missingRelease.advance(to: 0.25)
+    expectEqual(missingRelease.deadline, 0.5)
+    missingRelease.spacePressed = false
+    missingRelease.advance(to: 0.5)
+    expectEqual(missingRelease.mic, [true, false])
+    check(missingRelease.timer == nil)
+    let readsAfterRelease = missingRelease.keyStateReads
+    missingRelease.advance(to: 1)
+    expectEqual(missingRelease.keyStateReads, readsAfterRelease)
+
+    let continuingHold = LayoutSpaceHoldRig()
+    try continuingHold.key(49, down: true, at: 0)
+    continuingHold.advance(to: 0.25)
+    expectEqual(continuingHold.deadline, 0.5)
+    let readsBeforePoll = continuingHold.keyStateReads
+    continuingHold.advance(to: 0.49)
+    expectEqual(continuingHold.keyStateReads, readsBeforePoll)
+    continuingHold.advance(to: 0.5)
+    expectEqual(continuingHold.keyStateReads, readsBeforePoll + 1)
+    expectEqual(continuingHold.deadline, 0.75)
+    continuingHold.advance(to: 0.75)
+    expectEqual(continuingHold.keyStateReads, readsBeforePoll + 2)
+    expectEqual(continuingHold.deadline, 1)
+    expectEqual(continuingHold.mic, [true])
+    check(continuingHold.timer != nil)
+    let stalePoll = continuingHold.timer
+    try continuingHold.key(49, down: false, at: 0.8)
+    expectEqual(continuingHold.mic, [true, false])
+    check(continuingHold.timer == nil)
+    let readsAfterKeyUp = continuingHold.keyStateReads
+    stalePoll?()
+    expectEqual(continuingHold.keyStateReads, readsAfterKeyUp)
+    try continuingHold.key(49, down: true, at: 1)
+    stalePoll?()
+    expectEqual(continuingHold.deadline, 1.25)
+    continuingHold.advance(to: 1.25)
+    expectEqual(continuingHold.deadline, 1.5)
+    continuingHold.center.disarm()
+    continuingHold.advance(to: 1.5)
+    check(continuingHold.timer == nil)
 
     let availability = LayoutSpaceHoldRig()
     availability.hold.setAvailable(true)
@@ -83,9 +135,15 @@ import PultCore
         let rig = LayoutSpaceHoldRig()
         try rig.key(49, down: true, at: 0)
         try rig.key(49, down: true, at: 0.1, autorepeat: repeatFlag)
-        rig.fire(at: 0.25)
+        rig.advance(to: 0.25)
         try rig.key(49, down: true, at: 0.4, autorepeat: repeatFlag)
+        check(rig.timer != nil)
+        expectEqual(rig.deadline, 0.5)
+        rig.advance(to: 0.5)
+        expectEqual(rig.deadline, 0.75)
+        check(rig.timer != nil)
         try rig.key(49, down: false, at: 0.8)
+        check(rig.timer == nil)
         expectEqual(rig.keys, [])
         expectEqual(rig.mic, [true, false])
     }
@@ -93,7 +151,7 @@ import PultCore
     let stopped = LayoutSpaceHoldRig()
     try stopped.key(49, down: true, at: 0)
     stopped.center.disarm()
-    stopped.fire(at: 0.25)
+    stopped.advance(to: 0.25)
     expectEqual(stopped.keys, ["↓49"])
     expectEqual(stopped.mic, [])
 
@@ -106,13 +164,13 @@ import PultCore
     let late = LayoutSpaceHoldRig()
     try late.key(49, down: true, at: 0)
     try late.key(49, down: false, at: 0.8)
-    late.fire(at: 0.9)
+    late.advance(to: 0.9)
     expectEqual(late.keys, [])
     expectEqual(late.mic, [])
 
     let interrupted = LayoutSpaceHoldRig()
     try interrupted.key(49, down: true, at: 0)
-    interrupted.fire(at: 0.25)
+    interrupted.advance(to: 0.25)
     interrupted.hold.reset()
     expectEqual(interrupted.mic, [true, false])
     expectEqual(interrupted.keys, [])
@@ -122,7 +180,7 @@ import PultCore
     early.fire(at: 0.1)
     expectEqual(early.mic, [])
     expectEqual(early.deadline, 0.25)
-    early.fire(at: 0.25)
+    early.advance(to: 0.25)
     expectEqual(early.mic, [true])
     early.hold.setAvailable(false)
     expectEqual(early.mic, [true, false])
@@ -135,7 +193,7 @@ import PultCore
     stale.now = 0.3
     oldTimer()
     expectEqual(stale.mic, [])
-    stale.fire(at: 0.35)
+    stale.advance(to: 0.35)
     expectEqual(stale.mic, [true])
 
     var idleClockReads = 0
@@ -157,7 +215,9 @@ import PultCore
         event.type = type
         rig.receive(event)
         expectEqual(rig.pipelineKeys.first, "↓49")
-        rig.fire(at: 0.3)
+        expectEqual(rig.routes, [.application(100), type == .flagsChanged ? .application(100) : .session])
+        expectEqual(rig.ownEvents, [true, true])
+        rig.advance(to: 0.3)
         expectEqual(rig.mic, [])
     }
 
@@ -189,16 +249,27 @@ private final class LayoutSpaceHoldRig {
     var keys: [String] = []
     var pipelineKeys: [String] = []
     var ownEvents: [Bool] = []
+    var routes: [LayoutEventRoute] = []
     var mic: [Bool] = []
     var secure = false
+    var spacePressed = true
+    var keyStateReads = 0
     var pipeline: (CGEvent) -> Bool = { _ in true }
     lazy var hold = LayoutSpaceHold(center: center, now: { self.now }, schedule: { deadline, work in
         self.deadline = deadline
         self.timer = work
         return { self.timer = nil; self.deadline = nil }
-    }, serialize: { $0() }, secure: { self.secure }, pipeline: { event in
+    }, serialize: { $0() }, secure: { self.secure }, spacePressed: {
+        self.keyStateReads += 1
+        return self.spacePressed
+    }, pipeline: { event in
         self.process(event)
-    }, send: { event, _ in self.deliver(event) })
+    }, send: { event, pid in
+        LayoutModule.sendSpaceHoldEvent(event, pid: pid) { event, route in
+            self.routes.append(route)
+            self.deliver(event)
+        }
+    })
 
     init(armed: Bool = true) {
         if armed { center.arm { [weak self] in self?.mic.append($0) } }
@@ -216,6 +287,15 @@ private final class LayoutSpaceHoldRig {
     }
     func receive(_ event: CGEvent) {
         if !hold.receive(event.type, event, pid: 100), process(event) { deliver(event) }
+    }
+    func advance(to time: TimeInterval) {
+        while let deadline, deadline <= time, let timer {
+            now = deadline
+            self.deadline = nil
+            self.timer = nil
+            timer()
+        }
+        now = time
     }
     func fire(at: TimeInterval) { now = at; timer?() }
     func deliver(_ event: CGEvent) { keys.append(label(event)); ownEvents.append(LayoutModule.isOwnEvent(event)) }

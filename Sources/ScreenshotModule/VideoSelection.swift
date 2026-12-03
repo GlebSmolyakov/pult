@@ -192,8 +192,8 @@ public struct VideoSelectionModel {
     private var selection: CGRect?
     private var dragging = false
     private let toolbar: NSVisualEffectView = ShotToolbarPanel()
-    private let microphoneButton = ShotToolbarButton(title: "Микрофон", target: nil, action: nil)
-    private let recordButton = ShotToolbarButton(title: "Записать", target: nil, action: nil)
+    private let microphoneButton = ShotToolbarButton(title: VideoText.microphone, target: nil, action: nil)
+    private let recordButton = ShotToolbarButton(title: VideoText.record, target: nil, action: nil)
     var onMouseDown: ((CGPoint) -> Void)?
     var onMouseDragged: ((CGPoint) -> Void)?
     var onMouseUp: ((CGPoint) -> Void)?
@@ -210,7 +210,7 @@ public struct VideoSelectionModel {
         addSubview(toolbar)
         microphoneButton.frame = CGRect(x: 8, y: 8, width: 136, height: 32)
         microphoneButton.setButtonType(.toggle); microphoneButton.imagePosition = .imageLeading
-        microphoneButton.toolTip = spaceHoldAvailable ? "Или держите пробел во время записи" : nil
+        microphoneButton.toolTip = spaceHoldAvailable ? VideoText.holdSpace : nil
         microphoneButton.action = #selector(microphoneAction)
         recordButton.frame = CGRect(x: 161, y: 8, width: 95, height: 32)
         recordButton.primary = true; recordButton.action = #selector(recordAction)
@@ -232,7 +232,7 @@ public struct VideoSelectionModel {
             return clipped.isEmpty ? nil : clipped.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)
         }
         microphoneButton.state = microphone ? .on : .off
-        microphoneButton.image = NSImage(systemSymbolName: microphone ? "mic" : "mic.slash", accessibilityDescription: "Микрофон")?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 16, weight: .medium))
+        microphoneButton.image = NSImage(systemSymbolName: microphone ? "mic" : "mic.slash", accessibilityDescription: VideoText.microphone)?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 16, weight: .medium))
         microphoneButton.needsDisplay = true
         recordButton.isEnabled = canRecord
         toolbar.isHidden = !selected

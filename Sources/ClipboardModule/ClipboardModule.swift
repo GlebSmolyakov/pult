@@ -76,7 +76,7 @@ private struct PasteRequest: Sendable {
         prune()
         settingsObserver = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] notification in
             let key = notification.userInfo?["key"] as? String
-            if ["clipboardHotkey", "screenshotHotkey", "layoutCaseHotkey"].contains(key) {
+            if ["clipboardHotkey", "screenshotHotkey", "layoutCaseHotkey", "videoHotkey"].contains(key) {
                 MainActor.assumeIsolated { self?.deferHotkeys { [weak self] in self?.registerSnippetHotkeys() } }
                 return
             }

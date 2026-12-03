@@ -94,6 +94,19 @@ public enum VideoStopReason: Equatable, Sendable {
 }
 
 public enum VideoText {
+    public static let microphoneDenied = "Нет доступа к микрофону"
+    public static let diskFull = "На диске меньше 1 ГБ"
+    public static let saveFailed = "Не удалось сохранить видео"
+    public static let openSettings = "Открыть настройки"
+    public static let revealInFinder = "Показать в Finder"
+    public static let recordVideo = "Записать видео"
+    public static let saving = "Сохраняю…"
+    public static let audioDisabled = "Звук отключён, видео пишется"
+    public static let hotkeyOccupied = "Запись видео: сочетание занято"
+    public static let microphone = "Микрофон"
+    public static let record = "Записать"
+    public static let holdSpace = "Или держите пробел во время записи"
+
     public static func elapsed(_ seconds: TimeInterval) -> String {
         guard seconds.isFinite, seconds > 0 else { return "0:00" }
         let total = Int(min(seconds, Double(Int.max / 2)))

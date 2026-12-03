@@ -26,6 +26,9 @@ import os
     private var clipboard: ClipboardModule?
     private var screenshots: ScreenshotModule?
     private var screenshotItem: NSMenuItem?
+    private var videoItem: NSMenuItem?
+    private var statusMenu: NSMenu?
+    private var videoTerminationPending = false
     private var screenshotStateItem: NSMenuItem?
     private let settings: PultSettings
     private var settingsWindow: NSWindow?
@@ -51,14 +54,14 @@ import os
         MainStallWatchdog.shared.start()
         let updates = UpdateController(preferences: .shared, hasOpenWindows: { [weak self] in
             UpdateController.hasOpenWindows(NSApp.windows, statusItemWindow: self?.statusItem?.button?.window) ||
-                self?.clipboard?.isHistoryOpen == true || self?.screenshots?.isScreenshotOpen == true
+                self?.clipboard?.isHistoryOpen == true || self?.screenshots?.isScreenshotOpen == true || self?.screenshots?.isVideoActive == true
         })
         self.updates = updates
         updates.start()
         LoginLaunchController.shared.canHandoff = { [weak self] in
             guard let self else { return false }
             return !UpdateController.hasOpenWindows(NSApp.windows, statusItemWindow: self.statusItem?.button?.window) &&
-                self.clipboard?.isHistoryOpen != true && self.screenshots?.isScreenshotOpen != true
+                self.clipboard?.isHistoryOpen != true && self.screenshots?.isScreenshotOpen != true && self.screenshots?.isVideoActive != true
         }
         LoginLaunchController.shared.prepareForChange = { [weak updates] completion in
             guard let updates else { completion(false); return }
@@ -149,11 +152,20 @@ import os
                 let screenshots = ScreenshotModule(settings: settings)
                 self.screenshots = screenshots
                 screenshots.onStatusChange = { [weak self] in self?.updateMenu() }
+                screenshots.onVideoChange = { [weak self] in self?.updateMenu() }
+                screenshots.onVideoCaptureBegin = { [weak self] in self?.brath.holdLaunches() }
+                screenshots.onVideoCaptureEnd = { [weak self] in self?.brath.releaseLaunches() }
                 screenshots.start()
-            }
+            } else { screenshots?.start() }
         } else {
             screenshots?.stop()
-            screenshots = nil
+            if let screenshots, screenshots.isVideoActive {
+                screenshots.finishVideoForTermination { [weak self, weak screenshots] in
+                    guard let self, !self.settings.screenshotsEnabled, self.screenshots === screenshots else { return }
+                    self.screenshots = nil
+                    self.updateMenu()
+                }
+            } else { screenshots = nil }
         }
         if settings.layoutEnabled {
             if layout == nil {
@@ -191,7 +203,19 @@ import os
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if videoTerminationPending { return .terminateLater }
         layout?.beginTermination()
+        if let screenshots, screenshots.isVideoActive {
+            let decision = updates?.prepareToTerminate() ?? .terminateNow
+            if decision == .terminateCancel { layout?.cancelTermination(); return decision }
+            if decision == .terminateLater { return decision }
+            videoTerminationPending = true
+            terminationReply.arm { sender.reply(toApplicationShouldTerminate: true) }
+            screenshots.finishVideoForTermination { [weak self] in
+                HistoryShutdown.shared.drain { self?.terminationReply.complete() }
+            }
+            return .terminateLater
+        }
         let reply = { [weak self] in self?.terminationReply.complete(); return }
         let decision: NSApplication.TerminateReply
         if let updates { decision = updates.prepareToTerminate(shutdown: .shared, reply: reply) }
@@ -246,6 +270,9 @@ import os
         screenshotStateItem = shotState
         populateCommands(menu)
         item.menu = menu
+        statusMenu = menu
+        item.button?.target = self
+        item.button?.action = #selector(toggleVideo)
         statusItem = item
         updateMenu()
     }
@@ -257,6 +284,9 @@ import os
         historyItem?.keyEquivalentModifierMask = settings.clipboardHotkey.menuModifierFlags
         screenshotItem?.keyEquivalent = settings.screenshotHotkey.menuKeyEquivalent
         screenshotItem?.keyEquivalentModifierMask = settings.screenshotHotkey.menuModifierFlags
+        let videoShortcut = ![settings.layoutCaseHotkey, settings.screenshotHotkey, settings.clipboardHotkey].contains(settings.videoHotkey)
+        videoItem?.keyEquivalent = videoShortcut ? settings.videoHotkey.menuKeyEquivalent : ""
+        videoItem?.keyEquivalentModifierMask = videoShortcut ? settings.videoHotkey.menuModifierFlags : []
         updateModuleVisibility(settings: settings)
         return menu
     }
@@ -269,6 +299,7 @@ import os
         layoutStateItem = layoutState
         historyItem = add("История буфера", action: #selector(showHistory), to: menu)
         screenshotItem = add("Снимок области", action: #selector(showScreenshot), to: menu)
+        videoItem = add(VideoText.recordVideo, action: #selector(toggleVideo), to: menu)
         pauseItem = add("Пауза записи", action: #selector(togglePause), to: menu)
         clearItem = add("Очистить историю…", action: #selector(clearHistory), to: menu)
         let preferences = add("Настройки…", action: #selector(showSettings), to: menu)
@@ -290,8 +321,12 @@ import os
     func menuWillOpen(_ menu: NSMenu) { updateMenu() }
 
     private func updateMenu() {
+        updateVideoIndicator()
         screenshotItem?.keyEquivalent = settings.screenshotHotkey.menuKeyEquivalent
         screenshotItem?.keyEquivalentModifierMask = settings.screenshotHotkey.menuModifierFlags
+        let videoShortcut = ![settings.layoutCaseHotkey, settings.screenshotHotkey, settings.clipboardHotkey].contains(settings.videoHotkey)
+        videoItem?.keyEquivalent = videoShortcut ? settings.videoHotkey.menuKeyEquivalent : ""
+        videoItem?.keyEquivalentModifierMask = videoShortcut ? settings.videoHotkey.menuModifierFlags : []
         screenshotStateItem?.title = screenshots?.status ?? ""
         screenshotStateItem?.isHidden = screenshots?.status == nil
         layoutItem?.state = settings.layoutAutoSwitch ? .on : .off
@@ -316,6 +351,7 @@ import os
         pauseItem?.isHidden = !settings.clipboardEnabled
         clearItem?.isHidden = !settings.clipboardEnabled
         screenshotItem?.isHidden = !settings.screenshotsEnabled
+        videoItem?.isHidden = !settings.screenshotsEnabled
         layoutItem?.isHidden = !settings.layoutEnabled
         if !settings.clipboardEnabled {
             stateItem?.isHidden = true
@@ -325,6 +361,7 @@ import os
         if !settings.screenshotsEnabled {
             screenshotStateItem?.isHidden = true
             screenshotItem?.keyEquivalent = ""
+            videoItem?.keyEquivalent = ""
         }
         if !settings.layoutEnabled { layoutStateItem?.isHidden = true }
     }
@@ -347,6 +384,33 @@ import os
         }
     }
 
+    private func updateVideoIndicator() {
+        guard let statusItem, let button = statusItem.button else { return }
+        switch screenshots?.videoIndicator ?? .idle {
+        case .idle:
+            statusItem.length = NSStatusItem.squareLength
+            button.attributedTitle = NSAttributedString(string: "")
+            button.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "Хомяк")
+            button.image?.isTemplate = true
+            statusItem.menu = statusMenu
+        case .saving:
+            statusItem.length = NSStatusItem.variableLength
+            statusItem.menu = nil
+            button.image = nil
+            button.attributedTitle = NSAttributedString(string: VideoText.saving, attributes: [.foregroundColor: NSColor.labelColor])
+        case let .recording(elapsed, microphone):
+            statusItem.length = NSStatusItem.variableLength
+            statusItem.menu = nil
+            let title = NSMutableAttributedString(string: "●", attributes: [.foregroundColor: NSColor.systemRed])
+            title.append(NSAttributedString(string: " " + VideoText.elapsed(elapsed), attributes: [.foregroundColor: NSColor.labelColor]))
+            button.attributedTitle = title
+            button.imagePosition = .imageTrailing
+            button.image = microphone ? NSImage(systemSymbolName: "mic.fill", accessibilityDescription: VideoText.microphone) : nil
+            button.image?.isTemplate = true
+        }
+    }
+
+    @objc private func toggleVideo() { screenshots?.toggleVideo() }
     @objc private func showScreenshot() { screenshots?.captureArea() }
     @objc private func showHistory() { clipboard?.showHistory() }
     @objc private func toggleLayout() { settings.layoutAutoSwitch.toggle(); updateMenu() }

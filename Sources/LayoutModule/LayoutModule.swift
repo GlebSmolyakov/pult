@@ -12,6 +12,14 @@ public final class LayoutModule {
     public static func isOwnEvent(_ event: CGEvent) -> Bool {
         event.getIntegerValueField(.eventSourceUserData) == eventTag
     }
+    public static func sendSpaceHoldEvent(_ event: CGEvent, pid: Int32, send: (CGEvent, LayoutEventRoute) -> Void = { event, route in
+        switch route {
+        case .application(let pid): event.postToPid(pid)
+        case .session: event.post(tap: .cgSessionEventTap)
+        }
+    }) {
+        send(event, LayoutEventRoute.route(event.type, pid: pid))
+    }
     public var onStatusChange: (() -> Void)?
     private let hotkeys: HotkeyCenter
     private let settings: PultSettings
@@ -27,7 +35,7 @@ public final class LayoutModule {
         work()
     }, secure: { IsSecureEventInputEnabled() }, pipeline: { [weak self] event in
         self?.receiveAfterSpace(event.type, event) != nil
-    }, send: { event, pid in event.postToPid(pid) })
+    }, send: { event, pid in Self.sendSpaceHoldEvent(event, pid: pid) })
     private var inputContext = false
     private var table: LayoutTable?
     private var tap: CFMachPort?

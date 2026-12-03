@@ -227,14 +227,14 @@ func reviewSelectionRegressions() {
     check(registrations == 2 && removals == 1)
     center.unregister(id: "first")
     check(center.register(id: "second", combo: combo, handler: {}))
-    for key in ["screenshotHotkey", "layoutCaseHotkey"] {
+    for key in ["screenshotHotkey", "layoutCaseHotkey", "videoHotkey"] {
         let suite = "PultChecks.hotkeys.\(UUID().uuidString)"
         let defaults = try require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = PultSettings(defaults: defaults)
         let hotkeys = HotkeyCenter(register: { _ in true }, unregister: { _ in })
         let store = try makeStore()
-        let moduleCombo = key == "screenshotHotkey" ? settings.screenshotHotkey : settings.layoutCaseHotkey
+        let moduleCombo = key == "screenshotHotkey" ? settings.screenshotHotkey : key == "videoHotkey" ? settings.videoHotkey : settings.layoutCaseHotkey
         let id = try store.saveSnippet(id: nil, title: "Existing", text: "text", hotkey: moduleCombo)
         let clock = ReviewClock()
         let clipboard = ClipboardModule(settings: settings, store: store, observesPasteboard: false, hotkeys: hotkeys, deferHotkeys: { clock.later(0, $0) })
@@ -245,7 +245,7 @@ func reviewSelectionRegressions() {
         clipboard.model.snippets = try store.snippets()
         check(clipboard.snippetHotkeyErrors.isEmpty, "existing snippet registers before new modules")
         check(!hotkeys.register(id: "probe", combo: moduleCombo, handler: {}), "existing snippet keeps module combination")
-        if key == "screenshotHotkey" { check(shots.status?.contains("занят") == true) }
+        if key == "screenshotHotkey" || key == "videoHotkey" { check(shots.status?.contains("занят") == true) }
         else { check(layout.status?.contains("занято") == true) }
         clipboard.model.snippets = []
         check(!hotkeys.register(id: "probe", combo: moduleCombo, handler: {}), "previously blocked module retries when snippet releases combination")
@@ -255,6 +255,9 @@ func reviewSelectionRegressions() {
         let free = KeyCombo(keyCode: 29, carbonModifiers: 512)
         if key == "screenshotHotkey" {
             settings.screenshotHotkey = free
+            shots.refreshHotkey()
+        } else if key == "videoHotkey" {
+            settings.videoHotkey = free
             shots.refreshHotkey()
         } else {
             settings.layoutCaseHotkey = free

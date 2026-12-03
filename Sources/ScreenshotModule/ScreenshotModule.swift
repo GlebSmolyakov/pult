@@ -1,6 +1,7 @@
 import AppKit
 import ScreenCaptureKit
 import PultCore
+import BrathProtocol
 import os
 
 @MainActor public final class ScreenshotModule {
@@ -16,6 +17,13 @@ import os
     private var captureGeneration = 0
     private var recording = false
     private var registered = false
+    private var videoRegistered = false
+    private var videoSession: VideoSession?
+    public var onVideoChange: (() -> Void)?
+    public var onVideoCaptureBegin: (() -> Void)?
+    public var onVideoCaptureEnd: (() -> Void)?
+    public var videoIndicator: VideoIndicator { videoSession?.indicator ?? .idle }
+    public var isVideoActive: Bool { videoSession?.isActive == true }
     private var settingsObserver: NSObjectProtocol?
     private var recordingObserver: NSObjectProtocol?
     private var resignObserver: NSObjectProtocol?
@@ -94,6 +102,7 @@ import os
     public private(set) var captureFailure: String?
     public var status: String? {
         if recording { return "Снимки: запись сочетания" }
+        if !videoRegistered { return VideoText.hotkeyOccupied }
         if !registered { return "Хоткей \(settings.screenshotHotkey.displayString) занят — выключите системное сочетание снимка области" }
         if !CGPreflightScreenCaptureAccess() { return "Снимки: разрешите «Запись экрана» в настройках macOS" }
         return captureFailure
@@ -150,7 +159,7 @@ import os
             let key = note.userInfo?["key"] as? String
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if key == "screenshotHotkey" { self.refreshHotkey() }
+                if ["screenshotHotkey", "videoHotkey", "layoutCaseHotkey", "clipboardHotkey"].contains(key) { self.refreshHotkey() }
                 if key == "screenshotDimLevel" {
                     self.windows.forEach { ($0.contentView as? ShotEditorView)?.dimLevel = self.settings.screenshotDimLevel }
                 }
@@ -161,17 +170,24 @@ import os
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.recording = value
-                if value { self.hotkeys.unregister(id: "screenshot.area"); self.registered = false; self.onStatusChange?() }
+                if value {
+                    self.hotkeys.unregister(id: "screenshot.area"); self.registered = false
+                    self.hotkeys.unregister(id: "video.toggle"); self.videoRegistered = false
+                    self.onStatusChange?()
+                }
                 else { self.refreshHotkey() }
             }
         }
     }
     public func stop() {
+        videoSession?.stop(reason: .user)
         stopped = true
         captureGeneration += 1
         capturing = false
         hotkeys.unregister(id: "screenshot.area")
         registered = false
+        hotkeys.unregister(id: "video.toggle")
+        videoRegistered = false
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
@@ -194,16 +210,53 @@ import os
         }
         toastDismiss?.cancel(); toast?.orderOut(nil); toast = nil
     }
-    public func retryHotkey() { if !registered { refreshHotkey() } }
+    public func retryHotkey() { if !registered || !videoRegistered { refreshHotkey() } }
     public func refreshHotkey() {
         guard settings.screenshotsEnabled, !stopped, !recording else { return }
+        hotkeys.unregister(id: "video.toggle")
         registered = hotkeys.register(id: "screenshot.area", combo: settings.screenshotHotkey) { [weak self] in
             self?.log("hotkey"); self?.captureArea()
         }
+        let legacyConflict = [settings.layoutCaseHotkey, settings.screenshotHotkey, settings.clipboardHotkey].contains(settings.videoHotkey)
+        videoRegistered = !legacyConflict && hotkeys.register(id: "video.toggle", combo: settings.videoHotkey) { [weak self] in self?.toggleVideo() }
         onStatusChange?()
     }
+    public func toggleVideo() {
+        guard settings.screenshotsEnabled, !stopped, !recording, !isScreenshotOpen else { return }
+        if videoSession == nil {
+            let selection = VideoSystemSelection { [weak self, settings, hotkeys] in
+                VideoSelectionController(dimLevel: settings.screenshotDimLevel, spaceHoldAvailable: SpaceHoldCenter.shared.isAvailable, hotkeys: hotkeys, requestMicrophone: { [weak self] completion in
+                    guard let video = self?.videoSession else { completion(false); return }
+                    video.requestMicrophone(completion)
+                })
+            }
+            let video = VideoSession(makeRecorder: { VideoRecorder(source: ScreenCaptureVideoSource(), writer: AssetVideoWriter()) },
+                selection: selection, files: VideoSystemFiles(), clipboard: VideoSystemClipboard(), history: VideoSystemHistory(),
+                clock: VideoSystemClock(), events: VideoSystemEvents(), displays: {
+                    NSScreen.screens.compactMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value }
+                }, microphoneAccess: VideoSystemMicrophone(), spaceHold: SpaceHoldCenter.shared,
+                makeAura: { VoiceAuraWindow() }, chrome: VideoChrome(), screenPermission: { [weak self] in
+                    guard let self else { return false }
+                    guard self.permission.check(preflight: { CGPreflightScreenCaptureAccess() }, request: { _ = CGRequestScreenCaptureAccess() }) else {
+                        self.explainPermission(); self.onStatusChange?(); return false
+                    }
+                    return true
+                }, snapped: { BrathEventSender.shared.send(.snapped) }, beginCapture: { [weak self] in
+                    self?.onVideoCaptureBegin?()
+                }, endCapture: { [weak self] in self?.onVideoCaptureEnd?() })
+            video.onChange = { [weak self] in self?.onVideoChange?() }
+            videoSession = video
+        }
+        videoSession?.toggle()
+    }
+
+    public func finishVideoForTermination(_ completion: @escaping () -> Void) {
+        guard let videoSession else { completion(); return }
+        videoSession.finishForTermination(completion)
+    }
+
     public func captureArea() {
-        guard settings.screenshotsEnabled, !stopped, !recording else { return }
+        guard settings.screenshotsEnabled, !stopped, !recording, !isVideoActive else { return }
         if session.isSuspended {
             resumeEditor()
             return

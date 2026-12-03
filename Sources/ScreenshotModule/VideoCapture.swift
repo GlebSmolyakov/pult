@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import ScreenCaptureKit
 import CoreMedia
 import CoreVideo
@@ -85,7 +86,8 @@ public final class ScreenCaptureVideoSource: NSObject, VideoStreamSource, SCStre
 
     public func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         switch type {
-        case .screen: video?(sampleBuffer)
+        case .screen:
+            video?(sampleBuffer)
         case .microphone: audio?(sampleBuffer)
         default: break
         }

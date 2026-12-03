@@ -9,14 +9,16 @@ public final class LayoutSpaceHold {
     private let schedule: Scheduler
     private let serialize: (@escaping () -> Void) -> Void
     private let secure: () -> Bool
+    private let spacePressed: () -> Bool
     private let pipeline: (CGEvent) -> Bool
     private let send: (CGEvent, Int32) -> Void
     private var held: (event: CGEvent, pid: Int32)?
     private var cancelTimer: (() -> Void)?
     private var timerGeneration = 0
+    private var monitoringHold = false
     public var hasPendingSpace: Bool { held != nil }
 
-    public init(center: SpaceHoldCenter = .shared, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, schedule: Scheduler? = nil, serialize: @escaping (@escaping () -> Void) -> Void, secure: @escaping () -> Bool = { false }, pipeline: @escaping (CGEvent) -> Bool, send: @escaping (CGEvent, Int32) -> Void) {
+    public init(center: SpaceHoldCenter = .shared, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, schedule: Scheduler? = nil, serialize: @escaping (@escaping () -> Void) -> Void, secure: @escaping () -> Bool = { false }, spacePressed: @escaping () -> Bool = { CGEventSource.keyState(.combinedSessionState, key: 49) }, pipeline: @escaping (CGEvent) -> Bool, send: @escaping (CGEvent, Int32) -> Void) {
         self.center = center
         self.now = now
         self.schedule = schedule ?? { deadline, work in
@@ -26,6 +28,7 @@ public final class LayoutSpaceHold {
         }
         self.serialize = serialize
         self.secure = secure
+        self.spacePressed = spacePressed
         self.pipeline = pipeline
         self.send = send
     }
@@ -64,7 +67,7 @@ public final class LayoutSpaceHold {
                 copy.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(pid))
                 held = (copy, pid)
                 armTimer(deadline)
-            } else if center.deadline == nil {
+            } else if center.deadline == nil && (!monitoringHold || decision.microphone == false) {
                 clearHeld()
             }
             return true
@@ -91,9 +94,26 @@ public final class LayoutSpaceHold {
                 case .none:
                     if let deadline = self.center.deadline { self.armTimer(deadline) }
                     else { self.clearHeld() }
-                case .holdBegan: self.clearHeld()
+                case .holdBegan:
+                    self.clearHeld()
+                    self.monitoringHold = true
+                    self.armHoldTimer()
                 case .replayHeldSpace: self.replayHeld(throughPipeline: true)
                 }
+            }
+        }
+    }
+
+    private func armHoldTimer() {
+        cancelTimer?()
+        timerGeneration += 1
+        let generation = timerGeneration
+        cancelTimer = schedule(now() + 0.25) { [weak self] in
+            guard let self else { return }
+            self.serialize { [weak self] in
+                guard let self, self.timerGeneration == generation, self.monitoringHold else { return }
+                guard self.center.isArmed, !self.secure(), self.spacePressed() else { self.reset(); return }
+                self.armHoldTimer()
             }
         }
     }
@@ -102,6 +122,7 @@ public final class LayoutSpaceHold {
         cancelTimer?()
         cancelTimer = nil
         timerGeneration += 1
+        monitoringHold = false
         held = nil
     }
 

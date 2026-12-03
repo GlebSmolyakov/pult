@@ -79,6 +79,8 @@ import BrathProtocol
     private var launching = false
     private var running = false
     private var stopping = false
+    private var launchHolds = 0
+    private var restartPending = false
     private var restarts: [TimeInterval] = []
     private let now: () -> TimeInterval
     private let helper: BrathHelperLaunching
@@ -100,12 +102,12 @@ import BrathProtocol
     public func start() {
         guard enabled, !started else { return }
         started = true
-        guard !launching, !running, !stopping else { return }
         open()
     }
 
     public func stop() {
         started = false
+        restartPending = false
         stopping = launching || running
         quit()
     }
@@ -121,16 +123,29 @@ import BrathProtocol
         let wasStopping = stopping
         stopping = false
         guard enabled, started else { return }
-        if wasStopping { open(); return }
-        let time = now()
-        restarts.removeAll { time - $0 >= 3600 }
-        guard restarts.count < 3 else { return }
-        restarts.append(time)
+        restartPending = !wasStopping
+        open()
+    }
+
+    public func holdLaunches() {
+        launchHolds += 1
+    }
+
+    public func releaseLaunches() {
+        guard launchHolds > 0 else { return }
+        launchHolds -= 1
         open()
     }
 
     private func open() {
-        guard !launching else { return }
+        guard enabled, started, launchHolds == 0, !launching, !running, !stopping else { return }
+        if restartPending {
+            let time = now()
+            restarts.removeAll { time - $0 >= 3600 }
+            guard restarts.count < 3 else { return }
+            restarts.append(time)
+            restartPending = false
+        }
         launching = true
         helper.launch { [weak self] success in
             guard let self else { return }
