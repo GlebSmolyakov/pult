@@ -22,6 +22,10 @@ mkdir -p "$HELPER/Contents/MacOS" "$HELPER/Contents/Frameworks" "$HELPER/Content
 cp "$BIN/PultUpdater" "$HELPER/Contents/MacOS/PultUpdater"
 cp "$ROOT/Resources/PultUpdater-Info.plist" "$HELPER/Contents/Info.plist"
 cp "$ROOT/Resources/cancel-appcast.xml" "$HELPER/Contents/Resources/cancel-appcast.xml"
+BRATH="$APP/Contents/Helpers/Brath.app"
+mkdir -p "$BRATH/Contents/MacOS"
+cp "$BIN/Brath" "$BRATH/Contents/MacOS/Brath"
+cp "$ROOT/Resources/Brath-Info.plist" "$BRATH/Contents/Info.plist"
 mkdir -p "$APP/Contents/Resources"
 for LANGUAGE in ru en; do
   cp -R "$ROOT/Resources/$LANGUAGE.lproj" "$APP/Contents/Resources/"
@@ -54,6 +58,7 @@ trap 'rm -rf "$SIGNING_DIR"' EXIT
 codesign -dv --verbose=4 "$SPARKLE" 2> "$SIGNING_DIR/metadata.txt"
 python3 "$ROOT/scripts/release_support.py" signing-entitlements "$ROOT/Resources/PultUpdater.entitlements" "$SIGNING_DIR/metadata.txt" "$SIGNING_DIR/PultUpdater.entitlements"
 codesign --force --options runtime $TIMESTAMP --entitlements "$SIGNING_DIR/PultUpdater.entitlements" --sign "${IDENTITY:--}" "$HELPER"
+codesign --force --options runtime $TIMESTAMP --entitlements "$ROOT/Resources/Brath.entitlements" --sign "${IDENTITY:--}" "$BRATH"
 codesign --force --options runtime $TIMESTAMP --entitlements "$ROOT/Resources/Pult.entitlements" --sign "${IDENTITY:--}" "$APP"
 codesign --verify --deep --strict "$APP"
 python3 "$ROOT/scripts/check_display_names.py" "$APP"

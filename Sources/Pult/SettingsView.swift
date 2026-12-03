@@ -228,16 +228,22 @@ public struct SettingsPermissionState {
     private let clear: () -> Void
     private let loginStatus = NSTextField(wrappingLabelWithString: "")
     private let login = NSButton(checkboxWithTitle: "Запускать при входе", target: nil, action: nil)
+    private let brath = NSButton(checkboxWithTitle: "Показывать Brath", target: nil, action: nil)
+    private let brathPreferences: BrathPreferences
     private let pause = NSButton(checkboxWithTitle: "Приостановить запись", target: nil, action: nil)
     private let permissions = NSStackView()
     private let appearanceChoice = NSPopUpButton()
     private let permissionState: () -> SettingsPermissionState
-    init(settings: PultSettings, canClear: Bool, clear: @escaping () -> Void, permissionState: @escaping () -> SettingsPermissionState) {
+    init(settings: PultSettings, canClear: Bool, clear: @escaping () -> Void, permissionState: @escaping () -> SettingsPermissionState, brathPreferences: BrathPreferences) {
+        self.brathPreferences = brathPreferences
         self.settings = settings; self.clear = clear; self.permissionState = permissionState
         super.init(height: 422)
         login.target = self; login.action = #selector(toggleLogin)
         NotificationCenter.default.addObserver(self, selector: #selector(syncLogin), name: LoginLaunchController.statusDidChange, object: nil)
         pause.target = self; pause.action = #selector(togglePause)
+        brath.target = self; brath.action = #selector(toggleBrath)
+        brath.identifier = NSUserInterfaceItemIdentifier("brathEnabled")
+        NotificationCenter.default.addObserver(self, selector: #selector(syncBrath), name: BrathPreferences.didChange, object: brathPreferences)
         let clearButton = NSButton(title: "Очистить историю…", target: self, action: #selector(clearHistory))
         clearButton.isEnabled = canClear
         appearanceChoice.addItems(withTitles: PultAppearance.allCases.map(\.title))
@@ -245,7 +251,7 @@ public struct SettingsPermissionState {
         appearanceChoice.action = #selector(changeAppearance)
         appearanceChoice.identifier = NSUserInterfaceItemIdentifier("appearanceChoice")
         NotificationCenter.default.addObserver(self, selector: #selector(syncAppearance), name: .pultSettingsDidChange, object: settings)
-        group("Приложение", rows: [("", login), ("", loginStatus), ("Оформление", appearanceChoice), ("Запись буфера", pause)])
+        group("Приложение", rows: [("", login), ("", loginStatus), ("", brath), ("Оформление", appearanceChoice), ("Запись буфера", pause)])
         group("История", rows: [("Хранение", NSTextField(labelWithString: "на этом Mac, зашифровано")), ("", clearButton)])
         automaticUpdates.target = self; automaticUpdates.action = #selector(toggleUpdates)
         automaticUpdates.identifier = NSUserInterfaceItemIdentifier("automaticUpdates")
@@ -271,6 +277,12 @@ public struct SettingsPermissionState {
         login.state = LoginLaunchController.shared.isEnabled ? .on : .off
         loginStatus.stringValue = LoginLaunchController.shared.statusText
     }
+    @objc private func toggleBrath() {
+        brathPreferences.isEnabled = brath.state == .on
+    }
+    @objc private func syncBrath() {
+        brath.state = brathPreferences.isEnabled ? .on : .off
+    }
     @objc private func syncUpdateStatus() { updateStatus.stringValue = updates.status }
     @objc private func toggleUpdates() {
         updates.isEnabled = automaticUpdates.state == .on
@@ -281,6 +293,7 @@ public struct SettingsPermissionState {
         automaticUpdates.state = updates.isEnabled ? .on : .off
         checkUpdates.isEnabled = updates.isEnabled
         syncAppearance()
+        syncBrath()
         login.state = LoginLaunchController.shared.isEnabled ? .on : .off
         loginStatus.stringValue = LoginLaunchController.shared.statusText
         pause.state = settings.recordingPaused ? .on : .off
@@ -557,10 +570,10 @@ public struct SettingsPermissionState {
         return toolbar
     }()
     private var activationObserver: NSObjectProtocol?
-    public init(settings: PultSettings, clipboard: ClipboardModule?, clearHistory: @escaping () -> Void = {}, applications: [String: SettingsApplication] = [:], permissionState: @escaping () -> SettingsPermissionState = { .current }) {
+    public init(settings: PultSettings, clipboard: ClipboardModule?, clearHistory: @escaping () -> Void = {}, applications: [String: SettingsApplication] = [:], permissionState: @escaping () -> SettingsPermissionState = { .current }, brathPreferences: BrathPreferences? = nil) {
         snippetSettings = SnippetSettingsView(clipboard: clipboard)
         super.init(frame: NSRect(x: 0, y: 0, width: 620, height: 386))
-        pages = ["general": GeneralSettingsView(settings: settings, canClear: clipboard != nil, clear: clearHistory, permissionState: permissionState),
+        pages = ["general": GeneralSettingsView(settings: settings, canClear: clipboard != nil, clear: clearHistory, permissionState: permissionState, brathPreferences: brathPreferences ?? .shared),
                  "clipboard": ClipboardSettingsView(settings: settings, snippets: snippetSettings, applications: applications),
                  "screenshots": ScreenshotSettingsView(settings: settings), "layout": LayoutSettingsView(settings: settings, applications: applications)]
         selectSection("general")

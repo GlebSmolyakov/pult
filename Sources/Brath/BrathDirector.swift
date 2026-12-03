@@ -3,6 +3,10 @@ import BrathCore
 import BrathArt
 import BrathProtocol
 
+public enum BrathHome: Equatable {
+    case notch(CGRect), menuBar
+}
+
 public enum BrathSide: Equatable {
     case left, right
 }
@@ -13,6 +17,15 @@ public enum BrathCue: Equatable {
 }
 
 public final class BrathDirector {
+    public static func home(screens: [(frame: CGRect, notch: CGRect?)]) -> BrathHome {
+        for screen in screens {
+            if let notch = screen.notch, !notch.isEmpty, screen.frame.contains(notch) {
+                return .notch(notch)
+            }
+        }
+        return .menuBar
+    }
+
     public private(set) var life: BrathLife
     public private(set) var asleep = false
     private var gate = BrathReactionGate()
@@ -31,6 +44,7 @@ public final class BrathDirector {
     private var hoverChanged: TimeInterval?
     private var immediatePeekPending: Bool
     private var lastInput: TimeInterval?
+    private var playfulPeek = 0
 
     public init(life: BrathLife, now: TimeInterval, peek: BrathPeek = BrathPeek(), peekImmediately: Bool = false) {
         self.life = life
@@ -151,6 +165,13 @@ public final class BrathDirector {
         if side == nil && !expanded && awakeTime >= nextPeek {
             cues += reveal()
             peekUntil = awakeTime + peek.duration()
+            if life.needs.fullness >= 6 && life.needs.energy >= 6 && life.needs.mood >= 6 {
+                playfulPeek = (playfulPeek + 1) % 3
+                if playfulPeek != 1 {
+                    cues.append(.pose(.play(kind: playfulPeek == 2 ? .tumble : .groom, frame: 0)))
+                    return cues
+                }
+            }
             cues.append(.pose(idlePose))
         }
         return cues
@@ -176,6 +197,22 @@ public final class BrathDirector {
         nextPeek = peek.next(now: awakeTime, sad: life.isSad)
         started = true
         return cues
+    }
+
+    public func screensChanged(at now: TimeInterval) -> [BrathCue] {
+        guard now.isFinite else { return [] }
+        let cues = resetPresentation(at: now)
+        return cues.contains(.collapse) ? [.collapse, .hide] : [.hide]
+    }
+
+    public func menuBarCard(_ expanded: Bool, at now: TimeInterval) -> [BrathCue] {
+        guard now.isFinite, !locked, expanded != self.expanded else { return [] }
+        advance(to: now)
+        self.expanded = expanded
+        inside = false
+        hoverChanged = nil
+        if expanded { life.attention(.hover, at: now) }
+        return [expanded ? .expand : .collapse]
     }
 
     private var idlePose: BrathPose { life.isSad ? .sad : .run(frame: 0) }

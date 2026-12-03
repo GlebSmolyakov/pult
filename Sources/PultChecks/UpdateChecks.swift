@@ -311,6 +311,11 @@ import PultUpdateProtocol
     let builtInfo = try require(try PropertyListSerialization.propertyList(from: Data(contentsOf: root.appendingPathComponent("build/Pult.app/Contents/Info.plist")), format: nil) as? [String: Any])
     expectEqual(builtInfo["CFBundleDisplayName"] as? String, "Хомяк")
     expectEqual(builtInfo["CFBundleIdentifier"] as? String, "local.pult")
+    let brath = root.appendingPathComponent("build/Pult.app/Contents/Helpers/Brath.app")
+    let brathInfo = try require(try PropertyListSerialization.propertyList(from: Data(contentsOf: brath.appendingPathComponent("Contents/Info.plist")), format: nil) as? [String: Any])
+    expectEqual(brathInfo["CFBundleIdentifier"] as? String, "local.pult.brath")
+    expectEqual(brathInfo["CFBundleExecutable"] as? String, "Brath")
+    check(FileManager.default.isExecutableFile(atPath: brath.appendingPathComponent("Contents/MacOS/Brath").path))
     let script = root.appendingPathComponent("scripts/release_support.py")
     func run(_ arguments: [String]) throws -> Int32 {
         let process = Process()
@@ -325,6 +330,12 @@ import PultUpdateProtocol
     check(try run(["check-security", root.appendingPathComponent("build/Pult.app").path]) == 0, "built main retains library validation; isolated helper links Sparkle and has no sensitive API symbols")
     let unsafeApp = temporary.appendingPathComponent("Unsafe.app")
     try FileManager.default.copyItem(at: root.appendingPathComponent("build/Pult.app"), to: unsafeApp)
+    let brathInfoURL = unsafeApp.appendingPathComponent("Contents/Helpers/Brath.app/Contents/Info.plist")
+    var wrongBrathInfo = brathInfo
+    wrongBrathInfo["CFBundleIdentifier"] = "local.pult.wrong"
+    try PropertyListSerialization.data(fromPropertyList: wrongBrathInfo, format: .xml, options: 0).write(to: brathInfoURL)
+    check(try run(["check-security", unsafeApp.path]) != 0, "выпуск отклоняет неверный идентификатор Brath")
+    try PropertyListSerialization.data(fromPropertyList: brathInfo, format: .xml, options: 0).write(to: brathInfoURL)
     let unsafeInfoURL = unsafeApp.appendingPathComponent("Contents/Info.plist")
     let originalInfo = try Data(contentsOf: unsafeInfoURL)
     var testInfo = try require(try PropertyListSerialization.propertyList(from: originalInfo, format: nil) as? [String: Any])
@@ -334,17 +345,23 @@ import PultUpdateProtocol
     try originalInfo.write(to: unsafeInfoURL)
     let unsafeRights = temporary.appendingPathComponent("unsafe.entitlements")
     let baselineRights = try require(try PropertyListSerialization.propertyList(from: Data(contentsOf: root.appendingPathComponent("Resources/Pult.entitlements")), format: nil) as? [String: Any])
-    func signFixture(_ rights: [String: Any]) throws {
+    func signFixture(_ rights: [String: Any], at target: URL? = nil) throws {
         try PropertyListSerialization.data(fromPropertyList: rights, format: .xml, options: 0).write(to: unsafeRights)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        process.arguments = ["--force", "--options", "runtime", "--sign", "-", "--entitlements", unsafeRights.path, unsafeApp.path]
+        process.arguments = ["--force", "--options", "runtime", "--sign", "-", "--entitlements", unsafeRights.path, (target ?? unsafeApp).path]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()
         process.waitUntilExit()
         check(process.terminationStatus == 0)
     }
+    let unsafeBrath = unsafeApp.appendingPathComponent("Contents/Helpers/Brath.app")
+    for rights in [[String: Bool](), ["com.apple.security.app-sandbox": true, "com.apple.security.network.client": true]] {
+        try signFixture(rights, at: unsafeBrath)
+        check(try run(["check-security", unsafeApp.path]) != 0, "выпуск требует песочницу Brath без дополнительных прав")
+    }
+    try signFixture(["com.apple.security.app-sandbox": true], at: unsafeBrath)
     for key in ["com.apple.security.cs.disable-library-validation", "com.apple.security.network.client"] {
         var rights = baselineRights
         rights[key] = true
@@ -440,6 +457,7 @@ import PultUpdateProtocol
 
     let manifest = try require(try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("scripts/sparkle-files.json"))) as? [String: Any])
     let helperContents = "Contents/Helpers/PultUpdater.app/Contents"
+    let brathContents = "Contents/Helpers/Brath.app/Contents"
     let framework = app.appendingPathComponent(helperContents + "/Frameworks/Sparkle.framework")
     for (path, type) in manifest.sorted(by: { $0.key.count < $1.key.count }) {
         let url = framework.appendingPathComponent(path)
@@ -457,6 +475,11 @@ import PultUpdateProtocol
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: url)
     }
+    for path in [brathContents + "/Info.plist", brathContents + "/MacOS/Brath", brathContents + "/_CodeSignature/CodeResources"] {
+        let url = app.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: url)
+    }
     for resources in ["Contents/Resources", helperContents + "/Resources"] {
         for language in ["ru", "en"] {
             let url = app.appendingPathComponent(resources + "/" + language + ".lproj/InfoPlist.strings")
@@ -465,6 +488,10 @@ import PultUpdateProtocol
         }
     }
     check(try run(["check-files", app.path]) == 0)
+    let brathBinary = app.appendingPathComponent(brathContents + "/MacOS/Brath")
+    try FileManager.default.removeItem(at: brathBinary)
+    check(try run(["check-files", app.path]) != 0, "выпуск требует бинарь Brath")
+    try Data().write(to: brathBinary)
     let extra = app.appendingPathComponent("Contents/layout-seed.txt")
     try Data("private".utf8).write(to: extra)
     check(try run(["check-files", app.path]) != 0)

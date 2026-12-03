@@ -1,7 +1,42 @@
 import AppKit
 
+public enum BrathPlayKind: CaseIterable {
+    case tumble, groom
+}
+
 public enum BrathPose: Equatable {
     case run(frame: Int), eat(frame: Int), squint, sleep(frame: Int), sad, hop(frame: Int), portrait
+    case idle(frame: Int), fallAsleep(frame: Int), play(kind: BrathPlayKind, frame: Int)
+
+    public var frameCount: Int {
+        switch self {
+        case .run: return 4
+        case .eat, .hop, .play: return 3
+        case .idle, .sleep, .fallAsleep: return 2
+        case .squint, .sad, .portrait: return 1
+        }
+    }
+
+    public func atFrame(_ frame: Int) -> BrathPose {
+        let index = (frame % frameCount + frameCount) % frameCount
+        switch self {
+        case .run: return .run(frame: index)
+        case .eat: return .eat(frame: index)
+        case .sleep: return .sleep(frame: index)
+        case .hop: return .hop(frame: index)
+        case .idle: return .idle(frame: index)
+        case .fallAsleep: return .fallAsleep(frame: index)
+        case .play(let kind, _): return .play(kind: kind, frame: index)
+        case .squint, .sad, .portrait: return self
+        }
+    }
+
+    fileprivate var frame: Int {
+        switch self {
+        case .run(let frame), .eat(let frame), .sleep(let frame), .hop(let frame), .idle(let frame), .fallAsleep(let frame), .play(_, let frame): return frame
+        case .squint, .sad, .portrait: return 0
+        }
+    }
 }
 
 private enum Mood: String, CaseIterable {
@@ -201,15 +236,149 @@ private struct SpriteArt {
         return sprite
     }
 
+    func run(_ frame: Int) -> PixelSprite {
+        var sprite = hamster(.idleLight)
+        guard frame != 0 else { return sprite }
+        sprite.box(4, 10, 7, 2, -1)
+        sprite.oval(5, 8, 5, 3, 4)
+        if frame == 1 {
+            sprite.box(4, 11, 3, 1, 8)
+            sprite.box(8, 11, 3, 1, 8)
+            sprite.oval(2, 6, 3, 2, 0)
+            sprite.box(3, 7, 1, 1, 3)
+        } else if frame == 2 {
+            sprite.box(4, 10, 3, 1, 8)
+            sprite.box(8, 11, 3, 1, 8)
+            sprite.oval(10, 6, 3, 2, 0)
+            sprite.box(11, 7, 1, 1, 3)
+        } else {
+            sprite.box(5, 11, 2, 1, 8)
+            sprite.box(8, 11, 2, 1, 8)
+            sprite.box(3, 8, 1, 1, 0)
+            sprite.box(11, 8, 1, 1, 0)
+        }
+        return sprite
+    }
+
+    func idle(_ frame: Int) -> PixelSprite {
+        var sprite = hamster(.idleLight)
+        if frame == 1 {
+            sprite.box(5, 3, 1, 2, 4)
+            sprite.box(9, 3, 1, 2, 4)
+            sprite.box(4, 4, 2, 1, 5)
+            sprite.box(9, 4, 2, 1, 5)
+        }
+        return sprite
+    }
+
+    func eat(_ frame: Int) -> PixelSprite {
+        var sprite = hamster(.eat)
+        guard frame != 0 else { return sprite }
+        sprite.box(5, 5, 6, 6, -1)
+        sprite.box(7, 5, 2, 1, 5)
+        if frame == 1 {
+            sprite.stamp([".##", "###", "###", "##."], x: 6, y: 6, ink: 9)
+            sprite.box(7, 6, 1, 1, 5)
+            sprite.oval(3, 6, 3, 3, 0)
+            sprite.box(4, 7, 1, 1, 3)
+            sprite.oval(10, 7, 3, 3, 0)
+            sprite.box(11, 8, 1, 1, 3)
+        } else {
+            sprite.stamp([".##", "###", "##."], x: 6, y: 7, ink: 9)
+            sprite.box(7, 6, 1, 1, 7)
+            sprite.oval(3, 8, 3, 3, 0)
+            sprite.box(4, 9, 1, 1, 3)
+            sprite.oval(10, 8, 3, 3, 0)
+            sprite.box(11, 9, 1, 1, 3)
+        }
+        return sprite
+    }
+
+    func sleep(_ frame: Int) -> PixelSprite {
+        var sprite = hamster(.sleep)
+        if frame == 1 {
+            sprite.oval(3, 5, 8, 3, 0)
+            sprite.oval(4, 5, 6, 3, 2)
+            sprite.box(4, 11, 3, 1, 3)
+        }
+        return sprite
+    }
+
+    func fallAsleep(_ frame: Int) -> PixelSprite {
+        let source = frame == 0 ? idle(1) : hamster(.snap)
+        var sprite = PixelSprite(width: 16, height: 12)
+        for y in 0..<12 {
+            let target = frame == 0 ? 2 + y * 4 / 5 : 4 + y * 3 / 5
+            for x in 0..<16 where source.pixels[y][x] >= 0 {
+                sprite.box(x, target, 1, 1, source.pixels[y][x])
+            }
+        }
+        return sprite
+    }
+
+    func hop(_ frame: Int) -> PixelSprite {
+        var sprite = hamster(.idleLight)
+        guard frame != 0 else { return sprite }
+        if frame == 1 {
+            sprite.box(2, 7, 3, 2, 4)
+            sprite.box(10, 7, 3, 2, 4)
+            sprite.oval(1, 5, 3, 2, 0)
+            sprite.oval(11, 5, 3, 2, 0)
+            sprite.box(2, 6, 1, 1, 3)
+            sprite.box(12, 6, 1, 1, 3)
+            sprite.box(3, 10, 9, 2, -1)
+            sprite.box(5, 10, 2, 1, 8)
+            sprite.box(8, 10, 2, 1, 8)
+        } else {
+            sprite.box(4, 10, 7, 2, -1)
+            sprite.oval(5, 8, 5, 3, 4)
+            sprite.box(3, 11, 4, 1, 8)
+            sprite.box(8, 11, 4, 1, 8)
+            sprite.oval(1, 8, 3, 2, 0)
+            sprite.oval(11, 8, 3, 2, 0)
+            sprite.box(2, 9, 1, 1, 3)
+            sprite.box(12, 9, 1, 1, 3)
+        }
+        return sprite
+    }
+
+    func play(_ kind: BrathPlayKind, _ frame: Int) -> PixelSprite {
+        if kind == .groom {
+            var sprite = idle(frame == 1 ? 1 : 0)
+            sprite.box(3, 8, 1, 1, 0)
+            sprite.box(11, 8, 1, 1, 0)
+            let y = frame == 0 ? 5 : (frame == 1 ? 3 : 6)
+            sprite.oval(3, y, 3, 3, 0)
+            sprite.oval(9, y, 3, 3, 0)
+            sprite.box(4, y + 1, 1, 1, 3)
+            sprite.box(10, y + 1, 1, 1, 3)
+            return sprite
+        }
+        let source = idle(1)
+        var sprite = PixelSprite(width: 16, height: 12)
+        for y in 0..<12 {
+            for x in 0..<16 where source.pixels[y][x] >= 0 {
+                let targetX = frame == 1 ? 15 - x : (frame == 0 ? y + 2 : 13 - y)
+                let targetY = frame == 1 ? 11 - y : (frame == 0 ? 13 - x : x - 2)
+                sprite.box(targetX, targetY, 1, 1, source.pixels[y][x])
+            }
+        }
+        return sprite
+    }
+
 }
 
 public func brathSprite(_ pose: BrathPose) -> PixelSprite {
     let art = SpriteArt()
-    switch pose {
-    case .run, .hop: return art.hamster(.idleLight)
-    case .eat: return art.hamster(.eat)
+    switch pose.atFrame(pose.frame) {
+    case .run(let frame): return art.run(frame)
+    case .hop(let frame): return art.hop(frame)
+    case .eat(let frame): return art.eat(frame)
     case .squint: return art.hamster(.snap)
-    case .sleep: return art.hamster(.sleep)
+    case .sleep(let frame): return art.sleep(frame)
+    case .idle(let frame): return art.idle(frame)
+    case .fallAsleep(let frame): return art.fallAsleep(frame)
+    case .play(let kind, let frame): return art.play(kind, frame)
     case .sad: return art.hamster(.sad)
     case .portrait: return art.portrait()
     }

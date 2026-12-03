@@ -2,6 +2,7 @@ import AppKit
 
 public struct BrathGeometry {
     public static let wingWidth: CGFloat = 41.5
+    public static let spriteOffsetTowardNotch: CGFloat = 2.25
 
     public static func compact(notch: CGRect) -> CGRect {
         CGRect(x: notch.minX - wingWidth, y: notch.minY, width: notch.width + wingWidth * 2, height: 32)

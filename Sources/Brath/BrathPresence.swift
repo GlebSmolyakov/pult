@@ -8,6 +8,7 @@ public final class BrathPresence: NSObject, NSApplicationDelegate {
     private let store = BrathStore(defaults: .standard)
     private var director: BrathDirector!
     private var panel: NotchWindow?
+    private var status: StatusFallback?
     private var timer: Timer?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var distributedObservers: [NSObjectProtocol] = []
@@ -54,6 +55,7 @@ public final class BrathPresence: NSObject, NSApplicationDelegate {
 
     public func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
+        status?.shutdown()
         if let director { store.save(director.life) }
         for (center, observer) in observers { center.removeObserver(observer) }
         for observer in distributedObservers { DistributedNotificationCenter.default().removeObserver(observer) }
@@ -105,26 +107,44 @@ public final class BrathPresence: NSObject, NSApplicationDelegate {
 
     private func relocate() {
         let now = ProcessInfo.processInfo.systemUptime
-        apply(director.resetPresentation(at: now))
-        panel?.apply(.hide, now: now)
+        apply(director.screensChanged(at: now))
         panel?.close()
         panel = nil
-        for screen in NSScreen.screens {
-            guard let notch = Self.notch(frame: screen.frame, left: screen.auxiliaryTopLeftArea, right: screen.auxiliaryTopRightArea) else { continue }
+        status?.shutdown()
+        status = nil
+        let screens = NSScreen.screens.map { screen in
+            (frame: screen.frame, notch: Self.notch(frame: screen.frame, left: screen.auxiliaryTopLeftArea, right: screen.auxiliaryTopRightArea))
+        }
+        switch BrathDirector.home(screens: screens) {
+        case .notch(let notch):
             let window = NotchWindow(notch: notch)
             window.onHover = { [weak self] inside in
                 guard let self else { return }
                 self.apply(self.director.hover(inside, at: ProcessInfo.processInfo.systemUptime))
             }
             panel = window
-            updateMotion()
-            if !locked && !displaySleeping && !machineSleeping { window.orderFrontRegardless() }
-            break
+        case .menuBar:
+            let fallback = StatusFallback()
+            fallback.onToggle = { [weak self] in
+                guard let self else { return }
+                self.step()
+                self.apply(self.director.menuBarCard(self.status?.isExpanded != true, at: ProcessInfo.processInfo.systemUptime))
+            }
+            fallback.onCardClosed = { [weak self] in
+                guard let self else { return }
+                self.apply(self.director.menuBarCard(false, at: ProcessInfo.processInfo.systemUptime))
+            }
+            status = fallback
         }
+        updateMotion()
+        if !locked && !displaySleeping && !machineSleeping && !screens.isEmpty { apply([.show]) }
+        panel?.animate(now: now, needs: director.life.needs, asleep: director.asleep)
+        status?.animate(now: now, needs: director.life.needs, asleep: director.asleep)
     }
 
     private func updateMotion() {
         panel?.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        status?.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
     private func apply(_ cues: [BrathCue]) {
@@ -132,6 +152,7 @@ public final class BrathPresence: NSObject, NSApplicationDelegate {
         for cue in cues {
             BrathLog.cue(cue)
             panel?.apply(cue, now: now)
+            status?.apply(cue, now: now)
         }
     }
 
@@ -140,6 +161,7 @@ public final class BrathPresence: NSObject, NSApplicationDelegate {
         let idle = now < previewUntil ? 0 : Self.idleSeconds()
         apply(director.tick(now: now, idleSeconds: idle, locked: locked || displaySleeping || machineSleeping))
         panel?.animate(now: now, needs: director.life.needs, asleep: director.asleep)
+        status?.animate(now: now, needs: director.life.needs, asleep: director.asleep)
         if now - lastSave >= 60 {
             store.save(director.life)
             lastSave = now

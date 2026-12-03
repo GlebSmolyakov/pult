@@ -7,6 +7,50 @@ import BrathApp
 
 @MainActor
 func brathDirectorChecks() throws {
+    try brathHomeChecks()
+    let animated: [BrathPose] = [.run(frame: 0), .eat(frame: 0), .hop(frame: 0), .idle(frame: 0), .play(kind: .tumble, frame: 0), .play(kind: .groom, frame: 0)]
+    for pose in animated {
+        for tick in 0..<(pose.frameCount * 3) {
+            let elapsed = Double(tick) / 10
+            expectEqual(NotchWindow.animationPose(pose, elapsed: elapsed, reduceMotion: false), pose.atFrame(tick))
+            expectEqual(NotchWindow.animationPose(pose, elapsed: elapsed + 0.099, reduceMotion: false), pose.atFrame(tick))
+        }
+    }
+    for pose in animated + [.sleep(frame: 1), .fallAsleep(frame: 1), .squint, .sad, .portrait] {
+        for elapsed in [0.0, 0.1, 0.5, 1, 4, 100] {
+            expectEqual(NotchWindow.animationPose(pose, elapsed: elapsed, reduceMotion: true), pose.atFrame(0))
+        }
+    }
+    expectEqual(NotchWindow.animationPose(.run(frame: 0), elapsed: 3.8, reduceMotion: false), .idle(frame: 1))
+    expectEqual(NotchWindow.animationPose(.run(frame: 0), elapsed: 4, reduceMotion: false), .run(frame: 0))
+    for (elapsed, pose): (Double, BrathPose) in [(0, .fallAsleep(frame: 0)), (0.499, .fallAsleep(frame: 0)), (0.5, .fallAsleep(frame: 1)), (0.999, .fallAsleep(frame: 1)), (1, .sleep(frame: 0)), (1.499, .sleep(frame: 0)), (1.5, .sleep(frame: 1)), (2, .sleep(frame: 0)), (2.5, .sleep(frame: 1))] {
+        expectEqual(NotchWindow.animationPose(.sleep(frame: 0), elapsed: elapsed, reduceMotion: false), pose)
+    }
+    for elapsed in [-1.0, .nan, .infinity] {
+        expectEqual(NotchWindow.animationPose(.eat(frame: 0), elapsed: elapsed, reduceMotion: false), .eat(frame: 0))
+    }
+    let playing = BrathDirector(life: BrathLife(needs: BrathNeeds(fullness: 6, energy: 6, mood: 6)), now: 0, peek: BrathPeek(random: { 0 }))
+    _ = playing.tick(now: 0, idleSeconds: 0, locked: false)
+    for (index, now) in [180.0, 365, 550, 735].enumerated() {
+        let expected: BrathPose = index == 1 ? .play(kind: .tumble, frame: 0) : (index == 2 ? .play(kind: .groom, frame: 0) : .run(frame: 0))
+        check(playing.tick(now: now, idleSeconds: 0, locked: false).contains(.pose(expected)), "При высоких шкалах бег чередуется с двумя играми")
+        check(playing.tick(now: now + 5, idleSeconds: 0, locked: false).contains(.hideBehindNotch))
+    }
+    for needs in [BrathNeeds(fullness: 5), BrathNeeds(energy: 5), BrathNeeds(mood: 5)] {
+        let calm = BrathDirector(life: BrathLife(needs: needs), now: 0, peek: BrathPeek(random: { 0 }))
+        _ = calm.tick(now: 0, idleSeconds: 0, locked: false)
+        for now in [180.0, 365, 550] {
+            check(calm.tick(now: now, idleSeconds: 0, locked: false).contains(.pose(.run(frame: 0))), "Любая шкала ниже 6 запрещает игру")
+            _ = calm.tick(now: now + 5, idleSeconds: 0, locked: false)
+        }
+    }
+    let interrupted = BrathDirector(life: BrathLife(), now: 0, peek: BrathPeek(random: { 0 }))
+    _ = interrupted.tick(now: 0, idleSeconds: 0, locked: false)
+    _ = interrupted.tick(now: 180, idleSeconds: 0, locked: false)
+    _ = interrupted.tick(now: 185, idleSeconds: 0, locked: false)
+    check(interrupted.tick(now: 365, idleSeconds: 0, locked: false).contains(.pose(.play(kind: .tumble, frame: 0))))
+    check(interrupted.handle(.snapped, at: 365.1).contains(.pose(.squint)), "Событие прерывает игру")
+    check(interrupted.tick(now: 366.2, idleSeconds: 0, locked: false).contains(.hideBehindNotch))
     let measuredIdle = BrathPresence.idleSeconds { state, event in
         expectEqual(state, .combinedSessionState)
         expectEqual(event.rawValue, UInt32.max)

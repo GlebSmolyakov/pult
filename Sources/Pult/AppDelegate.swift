@@ -13,6 +13,7 @@ import os
     private var loginTimer: Timer?
     private var interfaceStarted = false
     private var updates: UpdateController?
+    private let brath = BrathLauncher(enabled: BrathPreferences.shared.isEnabled)
     private let terminationReply = TerminationReplyGuard()
     private var recordingFailure: String?
     private var hotkeyRegistered = false
@@ -40,6 +41,7 @@ import os
         self.settings = settings
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(showSettings), name: .pultOpenSettings, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(syncBrath), name: BrathPreferences.didChange, object: BrathPreferences.shared)
 
     }
 
@@ -76,6 +78,7 @@ import os
     private func startInterface() {
         guard !interfaceStarted else { return }
         interfaceStarted = true
+        brath.start()
         recordingObserver = NotificationCenter.default.addObserver(forName: .pultHotkeyRecordingChanged, object: nil, queue: .main) { [weak self] notification in
             let recording = notification.userInfo?["recording"] as? Bool ?? false
             MainActor.assumeIsolated {
@@ -179,12 +182,17 @@ import os
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        brath.stop()
         updates?.applicationWillTerminate()
         screenshots?.stop()
         layout?.stop()
         HotkeyCenter.shared.unregister(id: "clipboard.history")
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
+    }
+
+    @objc private func syncBrath() {
+        brath.setEnabled(BrathPreferences.shared.isEnabled)
     }
 
     private func buildMenu() {

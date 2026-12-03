@@ -30,10 +30,13 @@ def check_files(app):
     if app.is_symlink():
         raise ValueError("Сборка не должна быть символической ссылкой")
     helper = "Contents/Helpers/PultUpdater.app/Contents"
+    brath = "Contents/Helpers/Brath.app/Contents"
     prefix = helper + "/Frameworks/Sparkle.framework"
     expected = {f"{prefix}/{key}": value for key, value in json.loads((ROOT / "scripts/sparkle-files.json").read_text()).items()}
     expected.update({key: "directory" for key in ["Contents", "Contents/Library", "Contents/Library/LaunchAgents", "Contents/MacOS", "Contents/Helpers", "Contents/Helpers/PultUpdater.app", helper, helper + "/MacOS", helper + "/Frameworks", helper + "/Resources", helper + "/_CodeSignature", prefix, "Contents/_CodeSignature"]})
     expected.update({key: "file" for key in ["Contents/Library/LaunchAgents/local.pult.agent.plist", "Contents/MacOS/Pult", "Contents/Info.plist", "Contents/_CodeSignature/CodeResources", helper + "/MacOS/PultUpdater", helper + "/Info.plist", helper + "/_CodeSignature/CodeResources", helper + "/Resources/cancel-appcast.xml"]})
+    expected.update({key: "directory" for key in ["Contents/Helpers/Brath.app", brath, brath + "/MacOS", brath + "/_CodeSignature"]})
+    expected.update({key: "file" for key in [brath + "/MacOS/Brath", brath + "/Info.plist", brath + "/_CodeSignature/CodeResources"]})
     expected["Contents/Resources"] = "directory"
     for resources in ["Contents/Resources", helper + "/Resources"]:
         for language in ["ru", "en"]:
@@ -100,13 +103,21 @@ def check_security(app):
     main = app / "Contents/MacOS/Pult"
     helper = app / "Contents/Helpers/PultUpdater.app"
     binary = helper / "Contents/MacOS/PultUpdater"
+    brath = app / "Contents/Helpers/Brath.app"
+    brath_binary = brath / "Contents/MacOS/Brath"
+    brath_info = read_plist(brath / "Contents/Info.plist")
+    if brath_info.get("CFBundleIdentifier") != "local.pult.brath" or brath_info.get("CFBundleExecutable") != "Brath":
+        raise ValueError("Неверный идентификатор или исполняемый файл Brath")
+    brath_rights = plistlib.loads(command_output(["/usr/bin/codesign", "-d", "--entitlements", ":-", str(brath_binary)]))
+    if brath_rights != {"com.apple.security.app-sandbox": True}:
+        raise ValueError("Brath должен работать в песочнице без дополнительных прав")
     rights = plistlib.loads(command_output(["/usr/bin/codesign", "-d", "--entitlements", ":-", str(main)]))
     if rights != read_plist(ROOT / "Resources/Pult.entitlements"):
         raise ValueError("Права Хомяка отличаются от исходной песочницы")
     for key in ["com.apple.security.cs.disable-library-validation", "com.apple.security.network.client", "com.apple.security.temporary-exception.mach-lookup.global-name"]:
         if rights.get(key):
             raise ValueError("Запрещённые права Хомяка: " + key)
-    for executable in [main, binary]:
+    for executable in [main, binary, brath_binary]:
         metadata = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=4", str(executable)], capture_output=True, text=True, check=True, timeout=30).stderr
         if "(runtime)" not in metadata:
             raise ValueError("Отсутствует hardened runtime: " + str(executable))

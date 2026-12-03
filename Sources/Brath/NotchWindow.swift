@@ -18,6 +18,9 @@ enum BrathLog {
         case .pose(.squint): name = "pose squint"
         case .pose(.sad): name = "pose sad"
         case .pose(.portrait): name = "pose portrait"
+        case .pose(.idle): name = "pose idle"
+        case .pose(.fallAsleep): name = "pose fallAsleep"
+        case .pose(.play(let kind, _)): name = "pose play \(kind)"
         case .glow(.eat): name = "glow eat"
         case .glow(.snap): name = "glow snap"
         case .glow(.fallAsleep): name = "glow fallAsleep"
@@ -59,6 +62,7 @@ public final class NotchWindow: BrathPanel {
     private var side: BrathSide?
     private var expanded = false
     private var pose: BrathPose = .run(frame: 0)
+    private var poseStart: TimeInterval = 0
     private var lastFrame: TimeInterval = -.infinity
     private var images: [String: CGImage] = [:]
     private var cardNeeds: BrathNeeds?
@@ -114,7 +118,7 @@ public final class NotchWindow: BrathPanel {
 
     public func apply(_ cue: BrathCue, now: TimeInterval) {
         switch cue {
-        case .pose(let value): pose = value; lastFrame = -.infinity
+        case .pose(let value): pose = value; poseStart = now; lastFrame = -.infinity
         case .glow(let event):
             stopGlow()
             guard isVisible else { return }
@@ -180,19 +184,20 @@ public final class NotchWindow: BrathPanel {
             if cardNeeds != needs || cardAsleep != asleep || cardLayer.contents == nil {
                 cardNeeds = needs
                 cardAsleep = asleep
-                cardLayer.contents = card(needs: needs, asleep: asleep)
+                cardLayer.contents = BrathCard.image(needs: needs, asleep: asleep)
             }
         } else {
             cardLayer.isHidden = true
             spriteLayer.isHidden = side == nil
             if let side {
-                let current = animatedPose(now: now, asleep: asleep)
+                let current = Self.animationPose(pose, elapsed: now - poseStart, reduceMotion: reduceMotion)
                 let image = sprite(current)
                 spriteLayer.contents = image
                 let pixels = brathSprite(current).pixels
                 let ink = inkBounds(pixels)
                 let wingX = side == .left ? 0 : notch.width
-                let x = wingX + BrathGeometry.wingWidth / 2 - ink.midX
+                let offset = BrathGeometry.spriteOffsetTowardNotch * (side == .left ? 1 : -1)
+                let x = wingX + BrathGeometry.wingWidth / 2 + offset - ink.midX
                 spriteLayer.frame = CGRect(x: x, y: 16 - ink.midY, width: CGFloat(pixels[0].count * 2), height: CGFloat(pixels.count * 2))
             }
         }
@@ -275,15 +280,21 @@ public final class NotchWindow: BrathPanel {
         glowEvent = nil
     }
 
-    private func animatedPose(now: TimeInterval, asleep: Bool) -> BrathPose {
-        let frame = Int(now * (asleep ? 2 : 10)) % 4
-        switch pose {
-        case .run: return reduceMotion ? .run(frame: 0) : .run(frame: frame)
-        case .eat: return .eat(frame: reduceMotion ? 0 : frame)
-        case .sleep: return .sleep(frame: reduceMotion ? 0 : frame)
-        case .hop: return .hop(frame: reduceMotion ? 0 : frame)
-        default: return pose
+    public static func animationPose(_ pose: BrathPose, elapsed: TimeInterval, reduceMotion: Bool) -> BrathPose {
+        guard !reduceMotion else { return pose.atFrame(0) }
+        let time = elapsed.isFinite ? max(0, elapsed) : 0
+        if case .sleep = pose {
+            let transition = BrathPose.fallAsleep(frame: 0)
+            let duration = Double(transition.frameCount) / 2
+            if time < duration { return transition.atFrame(Int(time * 2)) }
+            let phase = (time - duration).truncatingRemainder(dividingBy: Double(pose.frameCount) / 2)
+            return pose.atFrame(Int((phase * 2 + 0.0000001).rounded(.down)))
         }
+        if case .run = pose, time.truncatingRemainder(dividingBy: 4) >= 3.8 {
+            return .idle(frame: 1)
+        }
+        let cycle = Double(pose.frameCount) / 10
+        return pose.atFrame(Int((time.truncatingRemainder(dividingBy: cycle) * 10 + 0.0000001).rounded(.down)))
     }
 
     private func sprite(_ pose: BrathPose) -> CGImage {
@@ -300,47 +311,6 @@ public final class NotchWindow: BrathPanel {
                 cell.element < 0 ? result : result.union(CGRect(x: cell.offset * 2, y: row.offset * 2, width: 2, height: 2))
             }
         }
-    }
-
-    private func card(needs: BrathNeeds, asleep: Bool) -> CGImage? {
-        let size = CGSize(width: 380, height: 188)
-        let image = NSImage(size: size, flipped: true) { _ in
-            let amber = NSColor(srgbRed: 0.96, green: 0.78, blue: 0.53, alpha: 1)
-            let pale = NSColor(srgbRed: 0.93, green: 0.89, blue: 0.84, alpha: 1)
-            let muted = NSColor(srgbRed: 0.75, green: 0.71, blue: 0.65, alpha: 1)
-            func text(_ value: String, x: CGFloat, y: CGFloat, size: CGFloat, color: NSColor, weight: NSFont.Weight = .regular) {
-                (value as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color])
-            }
-            let portrait = NSImage(cgImage: self.sprite(.portrait), size: CGSize(width: 80, height: 88))
-            portrait.draw(in: CGRect(x: 26, y: 58, width: 80, height: 88), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.none])
-            text("Brath", x: 134, y: 40, size: 17, color: pale, weight: .semibold)
-            let status = asleep ? "Спит · набирается сил" : (needs.fullness <= 1 || needs.mood <= 2 ? "Тихо сидит рядом" : "Всё хорошо · просто рядом")
-            text(status, x: 134, y: 65, size: 12, color: muted)
-            let rows: [([String], String, Int, CGFloat)] = [
-                (["...##...", "..####..", ".###.##.", ".###.##.", ".##.###.", ".##.###.", "..####..", "...##..."], "Сытость", needs.fullness, 92),
-                (["....##", "...##.", "..##..", ".#####", "...##.", "..##..", ".##...", ".#...."], "Бодрость", needs.energy, 118),
-                ([".##.##.", "#######", "#######", ".#####.", "..###..", "...#..."], "Настроение", needs.mood, 144)
-            ]
-            for (icon, label, value, y) in rows {
-                amber.setFill()
-                for (row, line) in icon.enumerated() {
-                    for (col, mark) in line.enumerated() where mark == "#" {
-                        CGRect(x: 134 + CGFloat(16 - line.count * 2) / 2 + CGFloat(col * 2), y: y - 1 + CGFloat(16 - icon.count * 2) / 2 + CGFloat(row * 2), width: 2, height: 2).fill()
-                    }
-                }
-                text(label, x: 158, y: y - 2, size: 13, color: pale, weight: .medium)
-                let number = "\(value)/8" as NSString
-                let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular), .foregroundColor: muted]
-                number.draw(at: CGPoint(x: 334 - number.size(withAttributes: attributes).width, y: y - 1), withAttributes: attributes)
-                for segment in 0..<8 {
-                    (segment < value ? amber : NSColor(white: 0.4, alpha: 1)).setFill()
-                    NSBezierPath(roundedRect: CGRect(x: 158 + CGFloat(segment) * 22.5, y: y + 16, width: 18.5, height: 4), xRadius: 2, yRadius: 2).fill()
-                }
-            }
-            return true
-        }
-        var rect = CGRect(origin: .zero, size: size)
-        return image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
     }
 }
 
