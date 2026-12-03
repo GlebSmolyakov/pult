@@ -8,8 +8,9 @@ import BrathProtocol
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        defaults.register(defaults: ["brathEnabled": true])
     }
+
+    public var showsSetting: Bool { defaults.object(forKey: "brathEnabled") != nil }
 
     public var isEnabled: Bool {
         get { defaults.bool(forKey: "brathEnabled") }

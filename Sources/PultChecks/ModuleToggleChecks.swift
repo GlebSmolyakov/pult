@@ -22,7 +22,9 @@ import LayoutModule
     func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
     let children = descendants(view)
     check(children.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Части Хомяка" })
-    for (key, title) in [("clipboardEnabled", "История буфера"), ("screenshotsEnabled", "Снимки"), ("layoutEnabled", "Раскладка"), ("brathEnabled", "Brath")] {
+    check(!defaults.bool(forKey: "brathEnabled"), "Brath выключен по умолчанию")
+    check(!children.compactMap { $0 as? NSButton }.contains { $0.identifier?.rawValue == "brathEnabled" }, "выключателя Brath не видно, пока Brath не включали")
+    for (key, title) in [("clipboardEnabled", "История буфера"), ("screenshotsEnabled", "Снимки"), ("layoutEnabled", "Раскладка")] {
         check(defaults.bool(forKey: key), "\(title) включён и у существующей установки")
         guard let checkbox = children.compactMap({ $0 as? NSButton }).first(where: { $0.identifier?.rawValue == key }) else {
             check(false, "нет выключателя \(title)")
