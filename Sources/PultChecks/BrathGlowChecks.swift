@@ -46,18 +46,15 @@ func brathMeasureGlow() throws {
     let distances = [0, 1, 2, 4, 6, 8, 12]
     for dark in [false, true] {
         var measurements: [String: [String: [Int: [Double]]]] = [:]
-        for (name, event, time): (String, Float, Float) in [("eat", 1, 0.45), ("snap", 2, 0.12), ("sleep-entry", 3, 0.35), ("sleep", 3, 2)] {
+        for (name, event, time): (String, Float, Float) in [("eat", 1, 0.45), ("snap", 2, 0.12)] {
             let appearance = try require(NSAppearance(named: dark ? .darkAqua : .aqua))
             var rendered: CGImage?
             appearance.performAsCurrentDrawingAppearance {
-                rendered = glow.render(event: event == 1 ? .eat : (event == 2 ? .snap : .fallAsleep), shape: shape, size: CGSize(width: 900, height: 90), progress: Double(time))
+                rendered = glow.render(event: event == 1 ? .eat : .snap, shape: shape, size: CGSize(width: 900, height: 90), progress: Double(time))
             }
             let image = try require(rendered)
             guard let data = image.dataProvider?.data else { throw GlowMeasurementError.unavailable("Чтение замера свечения недоступно") }
             let bytes = [UInt8](data as Data)
-            if name == "sleep", !stride(from: 3, to: bytes.count, by: 4).allSatisfy({ bytes[$0] == 0 }) {
-                throw GlowMeasurementError.unavailable("Во сне свечение должно отсутствовать повсюду")
-            }
             for (probe, edge, normal) in probes {
                 var profile: [Int: [Double]] = [:]
                 for distance in distances {
@@ -82,14 +79,14 @@ func brathMeasureGlow() throws {
             }
         }
         for (probe, _, _) in probes {
-            guard let eat = measurements["eat"]?[probe], let snap = measurements["snap"]?[probe], let entry = measurements["sleep-entry"]?[probe], let sleep = measurements["sleep"]?[probe],
+            guard let eat = measurements["eat"]?[probe], let snap = measurements["snap"]?[probe],
                   let peak = eat[0]?[3], let two = eat[2]?[3], let four = eat[4]?[3], let six = eat[6]?[3],
                   peak >= (dark ? 0.37 : 0.41), peak <= (dark ? 0.42 : 0.46),
                   two >= (dark ? 0.22 : 0.25), two <= (dark ? 0.28 : 0.31),
                   four <= peak / 3, six >= 0.025, six <= 0.065 else {
                 throw GlowMeasurementError.unavailable("Пик свечения должен быть у кромки, альфа≈0.4/0.25/≤трети пика/0.05 на 0/2/4/6 точках: \(probe)")
             }
-            for profile in [eat, snap, entry, sleep] {
+            for profile in [eat, snap] {
                 for (near, far) in zip(distances, distances.dropFirst()) {
                     guard profile[near]![3] + 0.002 >= profile[far]![3] else {
                         throw GlowMeasurementError.unavailable("Свечение должно монотонно спадать: \(probe) \(near)–\(far)pt")
@@ -100,16 +97,15 @@ func brathMeasureGlow() throws {
                 }
             }
             for distance in distances {
-                let food = eat[distance]!, flash = snap[distance]!, pulse = entry[distance]!
+                let food = eat[distance]!, flash = snap[distance]!
                 let foodLuma = food[0] * 0.2126 + food[1] * 0.7152 + food[2] * 0.0722
                 let flashLuma = flash[0] * 0.2126 + flash[1] * 0.7152 + flash[2] * 0.0722
-                guard flash[3] <= food[3] + 0.006, flashLuma <= foodLuma + 0.006,
-                      abs(pulse[3] - food[3] * 0.5) <= 0.01, sleep[distance]![3] == 0 else {
-                    throw GlowMeasurementError.unavailable("Снимок не ярче еды; импульс сна вполовину слабее, затем ноль")
+                guard flash[3] <= food[3] + 0.006, flashLuma <= foodLuma + 0.006 else {
+                    throw GlowMeasurementError.unavailable("Снимок не ярче еды")
                 }
             }
         }
-        for name in ["eat", "snap", "sleep-entry"] {
+        for name in ["eat", "snap"] {
             for distance in distances {
                 let straight = measurements[name]!["straight"]![distance]![3]
                 let curved = measurements[name]!["corner"]![distance]![3]
@@ -118,6 +114,6 @@ func brathMeasureGlow() throws {
                 }
             }
         }
-        print("GLOW OK \(dark ? "dark" : "light"): спад на 0–8 точках, угол совпадает с прямым краем, снимок≤еда, сон=0")
+        print("GLOW OK \(dark ? "dark" : "light"): спад на 0–8 точках, угол совпадает с прямым краем, снимок≤еда")
     }
 }

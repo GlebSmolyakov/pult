@@ -5,7 +5,6 @@ import BrathProtocol
 
 @MainActor
 public final class BrathPresence: NSObject, NSApplicationDelegate {
-    private let store = BrathStore(defaults: .standard)
     private var director: BrathDirector!
     private var panel: NotchWindow?
     private var status: StatusFallback?
@@ -15,9 +14,7 @@ public final class BrathPresence: NSObject, NSApplicationDelegate {
     private var locked = false
     private var displaySleeping = false
     private var machineSleeping = false
-    private var lastSave: TimeInterval = 0
     private let peekImmediately: Bool
-    private var previewUntil: TimeInterval = -.infinity
 
     public init(peekImmediately: Bool = false) {
         self.peekImmediately = peekImmediately
@@ -39,9 +36,7 @@ public final class BrathPresence: NSObject, NSApplicationDelegate {
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         let now = ProcessInfo.processInfo.systemUptime
-        director = BrathDirector(life: store.load(), now: now, peekImmediately: peekImmediately)
-        if peekImmediately { previewUntil = now + 10 }
-        lastSave = now
+        director = BrathDirector(now: now, peekImmediately: peekImmediately)
         observeEvents()
         observeSystem()
         relocate()
@@ -56,7 +51,6 @@ public final class BrathPresence: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
         status?.shutdown()
-        if let director { store.save(director.life) }
         for (center, observer) in observers { center.removeObserver(observer) }
         for observer in distributedObservers { DistributedNotificationCenter.default().removeObserver(observer) }
     }
@@ -90,7 +84,6 @@ public final class BrathPresence: NSObject, NSApplicationDelegate {
         observe(workspace, NSWorkspace.willSleepNotification) { [weak self] in
             self?.machineSleeping = true
             self?.step()
-            if let self { self.store.save(self.director.life) }
         }
         observe(workspace, NSWorkspace.didWakeNotification) { [weak self] in self?.machineSleeping = false; self?.step() }
         observe(workspace, NSWorkspace.sessionDidResignActiveNotification) { [weak self] in self?.locked = true; self?.step() }
@@ -124,22 +117,12 @@ public final class BrathPresence: NSObject, NSApplicationDelegate {
             }
             panel = window
         case .menuBar:
-            let fallback = StatusFallback()
-            fallback.onToggle = { [weak self] in
-                guard let self else { return }
-                self.step()
-                self.apply(self.director.menuBarCard(self.status?.isExpanded != true, at: ProcessInfo.processInfo.systemUptime))
-            }
-            fallback.onCardClosed = { [weak self] in
-                guard let self else { return }
-                self.apply(self.director.menuBarCard(false, at: ProcessInfo.processInfo.systemUptime))
-            }
-            status = fallback
+            status = StatusFallback()
         }
         updateMotion()
         if !locked && !displaySleeping && !machineSleeping && !screens.isEmpty { apply([.show]) }
-        panel?.animate(now: now, needs: director.life.needs, asleep: director.asleep)
-        status?.animate(now: now, needs: director.life.needs, asleep: director.asleep)
+        panel?.animate(now: now)
+        status?.animate(now: now)
     }
 
     private func updateMotion() {
@@ -158,13 +141,8 @@ public final class BrathPresence: NSObject, NSApplicationDelegate {
 
     private func step() {
         let now = ProcessInfo.processInfo.systemUptime
-        let idle = now < previewUntil ? 0 : Self.idleSeconds()
-        apply(director.tick(now: now, idleSeconds: idle, locked: locked || displaySleeping || machineSleeping))
-        panel?.animate(now: now, needs: director.life.needs, asleep: director.asleep)
-        status?.animate(now: now, needs: director.life.needs, asleep: director.asleep)
-        if now - lastSave >= 60 {
-            store.save(director.life)
-            lastSave = now
-        }
+        apply(director.tick(now: now, idleSeconds: Self.idleSeconds(), locked: locked || displaySleeping || machineSleeping))
+        panel?.animate(now: now)
+        status?.animate(now: now)
     }
 }

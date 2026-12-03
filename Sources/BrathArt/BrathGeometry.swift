@@ -8,25 +8,6 @@ public struct BrathGeometry {
         CGRect(x: notch.minX - wingWidth, y: notch.minY, width: notch.width + wingWidth * 2, height: 32)
     }
 
-    public static func expanded(notch: CGRect) -> CGRect {
-        CGRect(x: notch.midX - 190, y: notch.minY, width: 380, height: 188)
-    }
-
-    public static func expandedPath(notch: CGRect) -> CGPath {
-        let path = NSBezierPath()
-        path.move(to: NSPoint(x: 664, y: 0))
-        path.curve(to: NSPoint(x: 674, y: 10), controlPoint1: NSPoint(x: 669.523, y: 0), controlPoint2: NSPoint(x: 674, y: 4.477))
-        path.line(to: NSPoint(x: 674, y: 164))
-        path.curve(to: NSPoint(x: 698, y: 188), controlPoint1: NSPoint(x: 674, y: 177.255), controlPoint2: NSPoint(x: 684.745, y: 188))
-        path.line(to: NSPoint(x: 1030, y: 188))
-        path.curve(to: NSPoint(x: 1054, y: 164), controlPoint1: NSPoint(x: 1043.255, y: 188), controlPoint2: NSPoint(x: 1054, y: 177.255))
-        path.line(to: NSPoint(x: 1054, y: 10))
-        path.curve(to: NSPoint(x: 1064, y: 0), controlPoint1: NSPoint(x: 1054, y: 4.477), controlPoint2: NSPoint(x: 1058.477, y: 0))
-        path.close()
-        var transform = CGAffineTransform(translationX: notch.midX - 864, y: notch.minY)
-        return path.cgPath.copy(using: &transform)!
-    }
-
     public static func compactPath(notch: CGRect) -> CGPath {
         let body = compact(notch: notch)
         let path = NSBezierPath()

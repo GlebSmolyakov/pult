@@ -6,7 +6,7 @@ private enum BrathGlowError: Error {
 }
 
 public enum BrathGlowEvent: Equatable {
-    case eat, snap, fallAsleep
+    case eat, snap
 }
 
 public final class BrathGlow {
@@ -58,20 +58,18 @@ public final class BrathGlow {
                     if (p.x < a.x + (p.y - a.y) * edge.x / edge.y) { inside = !inside; }
                 }
             }
-            float t = u.time * (u.event == 3.0 ? 0.18 : 0.65);
+            float t = u.time * 0.65;
             float n = noise(float2((p.x - 771.5) * 0.047 - t * 0.32, p.y * 0.09 + t * 0.18));
             float outside = inside ? 0.0 : distance;
             float halo = pow(max(1.0 - outside / 8.0, 0.0), 1.65);
             float envelope = u.event == 2.0 ? exp(-pow((u.time - 0.12) / 0.085, 2.0)) : smoothstep(0.0, 0.12, u.time) * (1.0 - smoothstep(1.2, 1.8, u.time));
-            float sleepEntry = smoothstep(0.0, 0.35, u.time) * (1.0 - smoothstep(0.35, 1.8, u.time));
-            float strength = u.event == 3.0 ? 0.222222 * sleepEntry : (u.event == 2.0 ? 0.30 : 0.444444) * envelope;
+            float strength = (u.event == 2.0 ? 0.30 : 0.444444) * envelope;
             float lighting = 1.0 - 0.50 * smoothstep(800.0, 998.0, nearest.x);
             float gain = mix(1.0, 0.90, u.dark);
             float alpha = halo * strength * lighting * gain;
             float3 amber = mix(float3(1.0, 0.68, 0.35), float3(1.0, 0.78, 0.50), n);
-            float3 lavender = mix(float3(0.64, 0.56, 0.80), float3(0.83, 0.77, 0.94), n);
             float3 pearl = float3(168.0, 204.0, 255.0) / 255.0;
-            float3 color = u.event == 3.0 ? lavender : (u.event == 2.0 ? pearl : amber);
+            float3 color = u.event == 2.0 ? pearl : amber;
             return float4(color * alpha, alpha);
         }
         """
@@ -98,7 +96,6 @@ public final class BrathGlow {
         switch event {
         case .eat: value = 1
         case .snap: value = 2
-        case .fallAsleep: value = 3
         }
         let dark = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         return try? render(width: Int(ceil(size.width * 2)), height: Int(ceil(size.height * 2)), origin: origin,

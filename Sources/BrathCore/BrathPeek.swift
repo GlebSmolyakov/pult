@@ -16,8 +16,8 @@ public struct BrathPeek: Codable {
         try container.encode(1)
     }
 
-    public mutating func next(now: TimeInterval, sad: Bool) -> TimeInterval {
-        now + (sad ? 480 + sample() * 240 : 180 + sample() * 180)
+    public mutating func next(now: TimeInterval) -> TimeInterval {
+        now + 180 + sample() * 180
     }
 
     public func duration() -> TimeInterval { 5 + sample() * 5 }

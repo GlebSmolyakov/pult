@@ -23,7 +23,7 @@ let package = Package(
         .target(name: "BrathProtocol"),
         .target(name: "BrathCore", dependencies: ["BrathProtocol"]),
         .target(name: "BrathApp", dependencies: ["BrathCore", "BrathArt", "BrathProtocol"], path: "Sources/Brath", exclude: ["main.swift"]),
-        .executableTarget(name: "Brath", dependencies: ["BrathApp"], path: "Sources/Brath", exclude: ["BrathDirector.swift", "NotchWindow.swift", "BrathPresence.swift", "BrathCard.swift", "StatusFallback.swift", "HostWatch.swift"], sources: ["main.swift"]),
+        .executableTarget(name: "Brath", dependencies: ["BrathApp"], path: "Sources/Brath", exclude: ["BrathDirector.swift", "NotchWindow.swift", "BrathPresence.swift", "StatusFallback.swift", "HostWatch.swift"], sources: ["main.swift"]),
         .target(name: "PultUpdateProtocol"),
         .target(name: "PultUpdates", dependencies: ["PultCore", "PultUpdateProtocol"]),
         .executableTarget(name: "PultUpdater", dependencies: ["PultUpdateProtocol", .product(name: "Sparkle", package: "Sparkle")], linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),

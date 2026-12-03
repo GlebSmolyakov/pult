@@ -13,19 +13,12 @@ enum BrathLog {
         switch cue {
         case .pose(.run): name = "pose run"
         case .pose(.eat): name = "pose eat"
-        case .pose(.sleep): name = "pose sleep"
         case .pose(.hop): name = "pose hop"
         case .pose(.squint): name = "pose squint"
-        case .pose(.sad): name = "pose sad"
-        case .pose(.portrait): name = "pose portrait"
         case .pose(.idle): name = "pose idle"
-        case .pose(.fallAsleep): name = "pose fallAsleep"
         case .pose(.play(let kind, _)): name = "pose play \(kind)"
         case .glow(.eat): name = "glow eat"
         case .glow(.snap): name = "glow snap"
-        case .glow(.fallAsleep): name = "glow fallAsleep"
-        case .expand: name = "expand"
-        case .collapse: name = "collapse"
         case .hide: name = "hide"
         case .show: name = "show"
         case .peek(.left): name = "peek left"
@@ -51,7 +44,6 @@ public class BrathPanel: NSPanel {
 public final class NotchWindow: BrathPanel {
     private let surface = BrathSurface()
     private let spriteLayer = CALayer()
-    private let cardLayer = CALayer()
     private let shapeLayer = CAShapeLayer()
     private var glowLayer: CALayer?
     private var glowWindow: NSPanel?
@@ -60,26 +52,22 @@ public final class NotchWindow: BrathPanel {
     private var glowStart: TimeInterval = 0
     private var notch: CGRect
     private var side: BrathSide?
-    private var expanded = false
     private var pose: BrathPose = .run(frame: 0)
     private var poseStart: TimeInterval = 0
     private var lastFrame: TimeInterval = -.infinity
     private var images: [String: CGImage] = [:]
-    private var cardNeeds: BrathNeeds?
-    private var cardAsleep = false
     public var onHover: ((Bool) -> Void)?
     public var reduceMotion = false {
         didSet {
-            if reduceMotion { surface.layer?.removeAnimation(forKey: "раскрытие") }
             lastFrame = -.infinity
             glowLayer?.contents = nil
         }
     }
 
-    public static func windowFrame(notch: CGRect, side: BrathSide?, expanded: Bool) -> CGRect {
+    public static func windowFrame(notch: CGRect, side: BrathSide?) -> CGRect {
         let local = CGRect(x: notch.minX, y: 0, width: notch.width, height: notch.height)
-        var rect = expanded ? BrathGeometry.expanded(notch: local) : local
-        if !expanded, let side {
+        var rect = local
+        if let side {
             let compact = BrathGeometry.compact(notch: local)
             rect = side == .left
                 ? CGRect(x: compact.minX, y: 0, width: notch.width + BrathGeometry.wingWidth, height: compact.height)
@@ -109,8 +97,7 @@ public final class NotchWindow: BrathPanel {
         spriteLayer.magnificationFilter = .nearest
         spriteLayer.minificationFilter = .nearest
         surface.layer?.addSublayer(spriteLayer)
-        surface.layer?.addSublayer(cardLayer)
-        layoutForm(animated: false)
+        layoutForm()
     }
 
     public override var canBecomeKey: Bool { false }
@@ -148,18 +135,12 @@ public final class NotchWindow: BrathPanel {
             addChildWindow(window, ordered: .above)
             window.orderFrontRegardless()
             BrathLog.logger.notice("glow start")
-        case .expand:
-            expanded = true
-            layoutForm(animated: true)
-        case .collapse:
-            expanded = false
-            layoutForm(animated: true)
         case .peek(let value):
             side = value
-            layoutForm(animated: false)
+            layoutForm()
         case .hideBehindNotch:
             side = nil
-            layoutForm(animated: false)
+            layoutForm()
         case .hide:
             stopGlow()
             orderOut(nil)
@@ -167,39 +148,28 @@ public final class NotchWindow: BrathPanel {
         }
     }
 
-    public func animate(now: TimeInterval, needs: BrathNeeds, asleep: Bool) {
+    public func animate(now: TimeInterval) {
         guard isVisible && isOnActiveSpace else { stopGlow(); return }
         let point = CGPoint(x: NSEvent.mouseLocation.x - frame.minX, y: frame.maxY - NSEvent.mouseLocation.y)
         let inside = surface.bounds.contains(point) && surface.shape?.contains(point) == true
         ignoresMouseEvents = !inside
         onHover?(inside)
-        let rate: Double = asleep ? 2 : 10
+        let rate: Double = 10
         guard !lastFrame.isFinite || Int(now * rate) != Int(lastFrame * rate) else { return }
         lastFrame = now
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if expanded {
-            spriteLayer.isHidden = true
-            cardLayer.isHidden = false
-            if cardNeeds != needs || cardAsleep != asleep || cardLayer.contents == nil {
-                cardNeeds = needs
-                cardAsleep = asleep
-                cardLayer.contents = BrathCard.image(needs: needs, asleep: asleep)
-            }
-        } else {
-            cardLayer.isHidden = true
-            spriteLayer.isHidden = side == nil
-            if let side {
-                let current = Self.animationPose(pose, elapsed: now - poseStart, reduceMotion: reduceMotion)
-                let image = sprite(current)
-                spriteLayer.contents = image
-                let pixels = brathSprite(current).pixels
-                let ink = inkBounds(pixels)
-                let wingX = side == .left ? 0 : notch.width
-                let offset = BrathGeometry.spriteOffsetTowardNotch * (side == .left ? 1 : -1)
-                let x = wingX + BrathGeometry.wingWidth / 2 + offset - ink.midX
-                spriteLayer.frame = CGRect(x: x, y: 16 - ink.midY, width: CGFloat(pixels[0].count * 2), height: CGFloat(pixels.count * 2))
-            }
+        spriteLayer.isHidden = side == nil
+        if let side {
+            let current = Self.animationPose(pose, elapsed: now - poseStart, reduceMotion: reduceMotion)
+            let image = sprite(current)
+            spriteLayer.contents = image
+            let pixels = brathSprite(current).pixels
+            let ink = inkBounds(pixels)
+            let wingX = side == .left ? 0 : notch.width
+            let offset = BrathGeometry.spriteOffsetTowardNotch * (side == .left ? 1 : -1)
+            let x = wingX + BrathGeometry.wingWidth / 2 + offset - ink.midX
+            spriteLayer.frame = CGRect(x: x, y: 16 - ink.midY, width: CGFloat(pixels[0].count * 2), height: CGFloat(pixels.count * 2))
         }
         if let event = glowEvent, let overlay = glowLayer {
             let elapsed = now - glowStart
@@ -222,15 +192,13 @@ public final class NotchWindow: BrathPanel {
         CATransaction.commit()
     }
 
-    private func layoutForm(animated: Bool) {
-        let previous = frame
-        let target = Self.windowFrame(notch: notch, side: side, expanded: expanded)
+    private func layoutForm() {
+        let target = Self.windowFrame(notch: notch, side: side)
         setFrame(target, display: false)
         BrathLog.logger.notice("window frame \(self.frame.minX, privacy: .public) \(self.frame.minY, privacy: .public) \(self.frame.width, privacy: .public) \(self.frame.height, privacy: .public)")
         let localNotch = CGRect(x: notch.minX - target.minX, y: 0, width: notch.width, height: notch.height)
         let path: CGPath
-        if expanded { path = BrathGeometry.expandedPath(notch: localNotch) }
-        else if side != nil { path = BrathGeometry.compactPath(notch: localNotch) }
+        if side != nil { path = BrathGeometry.compactPath(notch: localNotch) }
         else { path = BrathGeometry.notchPath(notch: localNotch) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -239,32 +207,11 @@ public final class NotchWindow: BrathPanel {
         surface.layer?.masksToBounds = true
         shapeLayer.frame = surface.bounds
         shapeLayer.path = clipped
-        cardLayer.frame = surface.bounds
-        cardLayer.contents = nil
         glowLayer?.contents = nil
-        spriteLayer.isHidden = expanded || side == nil
-        cardLayer.isHidden = !expanded
+        spriteLayer.isHidden = side == nil
         CATransaction.commit()
         glowWindow?.setFrame(target.insetBy(dx: -8, dy: -8), display: false)
         lastFrame = -.infinity
-        if animated && !reduceMotion && target != previous {
-            let spring = CASpringAnimation(keyPath: "transform.scale.y")
-            spring.fromValue = max(0.17, previous.height / target.height)
-            spring.toValue = 1
-            spring.mass = 1
-            spring.stiffness = 240
-            spring.damping = 24
-            spring.duration = spring.settlingDuration
-            if let root = surface.layer {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                let rootFrame = root.frame
-                root.anchorPoint = CGPoint(x: 0.5, y: 0)
-                root.frame = rootFrame
-                CATransaction.commit()
-            }
-            surface.layer?.add(spring, forKey: "раскрытие")
-        } else { surface.layer?.removeAnimation(forKey: "раскрытие") }
     }
 
     private func stopGlow() {
@@ -283,13 +230,6 @@ public final class NotchWindow: BrathPanel {
     public static func animationPose(_ pose: BrathPose, elapsed: TimeInterval, reduceMotion: Bool) -> BrathPose {
         guard !reduceMotion else { return pose.atFrame(0) }
         let time = elapsed.isFinite ? max(0, elapsed) : 0
-        if case .sleep = pose {
-            let transition = BrathPose.fallAsleep(frame: 0)
-            let duration = Double(transition.frameCount) / 2
-            if time < duration { return transition.atFrame(Int(time * 2)) }
-            let phase = (time - duration).truncatingRemainder(dividingBy: Double(pose.frameCount) / 2)
-            return pose.atFrame(Int((phase * 2 + 0.0000001).rounded(.down)))
-        }
         if case .run = pose, time.truncatingRemainder(dividingBy: 4) >= 3.8 {
             return .idle(frame: 1)
         }

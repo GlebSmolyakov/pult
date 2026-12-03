@@ -5,15 +5,15 @@ public enum BrathPlayKind: CaseIterable {
 }
 
 public enum BrathPose: Equatable {
-    case run(frame: Int), eat(frame: Int), squint, sleep(frame: Int), sad, hop(frame: Int), portrait
-    case idle(frame: Int), fallAsleep(frame: Int), play(kind: BrathPlayKind, frame: Int)
+    case run(frame: Int), eat(frame: Int), squint, hop(frame: Int)
+    case idle(frame: Int), play(kind: BrathPlayKind, frame: Int)
 
     public var frameCount: Int {
         switch self {
         case .run: return 4
         case .eat, .hop, .play: return 3
-        case .idle, .sleep, .fallAsleep: return 2
-        case .squint, .sad, .portrait: return 1
+        case .idle: return 2
+        case .squint: return 1
         }
     }
 
@@ -22,25 +22,23 @@ public enum BrathPose: Equatable {
         switch self {
         case .run: return .run(frame: index)
         case .eat: return .eat(frame: index)
-        case .sleep: return .sleep(frame: index)
         case .hop: return .hop(frame: index)
         case .idle: return .idle(frame: index)
-        case .fallAsleep: return .fallAsleep(frame: index)
         case .play(let kind, _): return .play(kind: kind, frame: index)
-        case .squint, .sad, .portrait: return self
+        case .squint: return self
         }
     }
 
     fileprivate var frame: Int {
         switch self {
-        case .run(let frame), .eat(let frame), .sleep(let frame), .hop(let frame), .idle(let frame), .fallAsleep(let frame), .play(_, let frame): return frame
-        case .squint, .sad, .portrait: return 0
+        case .run(let frame), .eat(let frame), .hop(let frame), .idle(let frame), .play(_, let frame): return frame
+        case .squint: return 0
         }
     }
 }
 
 private enum Mood: String, CaseIterable {
-    case idleLight = "idle-light", idleDark = "idle-dark", eat, snap, sleep, sad, hover, screen
+    case idleLight = "idle-light", idleDark = "idle-dark", eat, snap, hover, screen
 }
 
 private func color(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
@@ -86,47 +84,7 @@ public struct PixelSprite {
 
 private struct SpriteArt {
     func hamster(_ state: Mood) -> PixelSprite {
-        var sprite = PixelSprite(width: 16, height: state == .sad ? 13 : 12)
-        if state == .sleep {
-            sprite.oval(1, 6, 13, 6, 0)
-            sprite.oval(2, 6, 11, 5, 2)
-            sprite.oval(4, 9, 8, 2, 4)
-            sprite.oval(6, 6, 3, 3, 0)
-            sprite.oval(11, 6, 3, 3, 0)
-            sprite.box(7, 7, 1, 1, 7)
-            sprite.box(12, 7, 1, 1, 7)
-            sprite.oval(6, 8, 8, 4, 0)
-            sprite.oval(7, 8, 6, 3, 4)
-            sprite.stamp(["#.#", ".#."], x: 7, y: 8, ink: 5)
-            sprite.stamp(["#.#", ".#."], x: 10, y: 8, ink: 5)
-            sprite.oval(9, 10, 4, 2, 0)
-            sprite.box(9, 11, 3, 1, 3)
-            sprite.box(4, 11, 3, 1, 8)
-            return sprite
-        }
-        if state == .sad {
-            sprite.oval(1, 3, 4, 2, 0)
-            sprite.oval(11, 3, 4, 2, 0)
-            sprite.box(2, 4, 2, 1, 7)
-            sprite.box(12, 4, 2, 1, 7)
-            sprite.oval(1, 5, 14, 7, 0)
-            sprite.oval(2, 5, 12, 6, 2)
-            sprite.oval(3, 6, 10, 5, 3)
-            sprite.oval(2, 9, 5, 3, 4)
-            sprite.oval(8, 9, 6, 3, 4)
-            sprite.oval(5, 9, 6, 3, 4)
-            sprite.box(5, 8, 1, 2, 5)
-            sprite.box(10, 8, 1, 2, 5)
-            sprite.box(4, 8, 2, 1, 0)
-            sprite.box(9, 8, 2, 1, 0)
-            sprite.box(7, 10, 1, 1, 7)
-            sprite.box(7, 11, 2, 1, 1)
-            sprite.oval(3, 11, 4, 2, 0)
-            sprite.oval(9, 11, 4, 2, 0)
-            sprite.box(4, 12, 2, 1, 3)
-            sprite.box(10, 12, 2, 1, 3)
-            return sprite
-        }
+        var sprite = PixelSprite(width: 16, height: 12)
         let running = state == .idleLight || state == .idleDark || state == .screen
         if running {
             sprite.oval(3, 0, 3, 3, 0)
@@ -196,46 +154,6 @@ private struct SpriteArt {
         return sprite
     }
 
-    func portrait() -> PixelSprite {
-        var sprite = PixelSprite(width: 40, height: 44)
-        sprite.oval(7, 1, 10, 10, 0)
-        sprite.oval(25, 2, 10, 9, 0)
-        sprite.oval(9, 2, 6, 7, 3)
-        sprite.oval(27, 3, 6, 6, 3)
-        sprite.box(11, 3, 3, 3, 7)
-        sprite.box(28, 4, 3, 2, 7)
-        sprite.oval(1, 6, 38, 34, 0)
-        sprite.oval(2, 6, 36, 32, 2)
-        sprite.oval(8, 7, 26, 18, 3)
-        sprite.oval(2, 20, 17, 15, 4)
-        sprite.oval(22, 19, 18, 16, 4)
-        sprite.oval(10, 29, 21, 11, 4)
-        sprite.box(16, 35, 10, 4, 6)
-        sprite.box(14, 19, 3, 4, 5)
-        sprite.box(28, 19, 3, 4, 5)
-        sprite.box(15, 19, 1, 1, 6)
-        sprite.box(29, 19, 1, 1, 6)
-        sprite.box(20, 24, 5, 2, 5)
-        sprite.box(22, 26, 1, 2, 5)
-        sprite.stamp(["#...#", ".###."], x: 19, y: 27, ink: 1)
-        sprite.box(6, 25, 3, 2, 7)
-        sprite.box(35, 24, 2, 2, 7)
-        sprite.oval(3, 27, 8, 7, 0)
-        sprite.oval(4, 27, 6, 5, 3)
-        sprite.stamp(["######..", "#######.", "########", "########", "..######", "...#####", "..######", ".#######"], x: 26, y: 29, ink: 9, border: 5)
-        sprite.box(32, 30, 2, 1, 6)
-        sprite.box(31, 29, 1, 1, 0)
-        sprite.box(27, 31, 4, 1, 1)
-        sprite.box(29, 35, 3, 1, 1)
-        sprite.oval(34, 32, 5, 6, 0)
-        sprite.oval(35, 32, 3, 4, 3)
-        sprite.box(10, 40, 7, 3, 0)
-        sprite.box(11, 40, 6, 2, 8)
-        sprite.box(25, 40, 7, 3, 0)
-        sprite.box(25, 40, 6, 2, 8)
-        return sprite
-    }
-
     func run(_ frame: Int) -> PixelSprite {
         var sprite = hamster(.idleLight)
         guard frame != 0 else { return sprite }
@@ -290,28 +208,6 @@ private struct SpriteArt {
             sprite.box(4, 9, 1, 1, 3)
             sprite.oval(10, 8, 3, 3, 0)
             sprite.box(11, 9, 1, 1, 3)
-        }
-        return sprite
-    }
-
-    func sleep(_ frame: Int) -> PixelSprite {
-        var sprite = hamster(.sleep)
-        if frame == 1 {
-            sprite.oval(3, 5, 8, 3, 0)
-            sprite.oval(4, 5, 6, 3, 2)
-            sprite.box(4, 11, 3, 1, 3)
-        }
-        return sprite
-    }
-
-    func fallAsleep(_ frame: Int) -> PixelSprite {
-        let source = frame == 0 ? idle(1) : hamster(.snap)
-        var sprite = PixelSprite(width: 16, height: 12)
-        for y in 0..<12 {
-            let target = frame == 0 ? 2 + y * 4 / 5 : 4 + y * 3 / 5
-            for x in 0..<16 where source.pixels[y][x] >= 0 {
-                sprite.box(x, target, 1, 1, source.pixels[y][x])
-            }
         }
         return sprite
     }
@@ -375,12 +271,8 @@ public func brathSprite(_ pose: BrathPose) -> PixelSprite {
     case .hop(let frame): return art.hop(frame)
     case .eat(let frame): return art.eat(frame)
     case .squint: return art.hamster(.snap)
-    case .sleep(let frame): return art.sleep(frame)
     case .idle(let frame): return art.idle(frame)
-    case .fallAsleep(let frame): return art.fallAsleep(frame)
     case .play(let kind, let frame): return art.play(kind, frame)
-    case .sad: return art.hamster(.sad)
-    case .portrait: return art.portrait()
     }
 }
 
