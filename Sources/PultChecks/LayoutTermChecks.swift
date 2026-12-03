@@ -96,6 +96,7 @@ final class LayoutTokenFixture {
 }
 
 func layoutTermChecks(table: LayoutTable) throws {
+    try layoutAbbreviationChecks(table: table)
     for (original, expected) in [("2аф", "2fa"), ("2АФ", "2FA"), ("и2и", "b2b"), ("р264", "h264")] {
         let fixture = LayoutTokenFixture(table: table, language: .russian)
         fixture.known = { _, _ in check(false, "digit terms skip system dictionary"); return true }
@@ -195,4 +196,40 @@ func layoutTermChecks(table: LayoutTable) throws {
     expectEqual(learnedKeep.text, "2аф ")
     expectEqual(table.convert("2фа", from: .russian), "2af")
     expectEqual(table.convert("2ФФ", from: .russian), "2AA")
+}
+
+private func layoutAbbreviationChecks(table: LayoutTable) throws {
+    for (original, expected, alternate) in [
+        ("мд", "мд", "vl"), ("МД", "МД", "VL"),
+        ("ии", "ии", "bb"), ("ИИ", "ИИ", "BB"),
+        ("ьв", "md", "md"), ("ЬВ", "MD", "MD"),
+        ("фш", "ai", "ai"), ("ФШ", "AI", "AI")
+    ] {
+        for alternateKnown in [false, true] {
+            let fixture = LayoutTokenFixture(table: table, language: .russian)
+            fixture.known = { text, language in
+                alternateKnown && language == .english && ["vl", "bb"].contains(text)
+            }
+            try fixture.type(original)
+            check(fixture.text == original && fixture.language == .russian, "\(original): wait for boundary")
+            try fixture.type(" ")
+            check(fixture.text == expected + " ", "\(original) -> \(fixture.text), expected \(expected); alternate known: \(alternateKnown); reason: \(String(describing: fixture.reason))")
+            expectEqual(fixture.language, expected == original ? .russian : .english)
+            check(fixture.reason == (expected == original ? nil : .knownWord))
+            try fixture.option()
+            expectEqual(fixture.text, (expected == original ? alternate : original) + " ")
+            expectEqual(fixture.language, expected == original ? .english : .russian)
+            try fixture.option()
+            expectEqual(fixture.text, expected + " ")
+            expectEqual(fixture.language, expected == original ? .russian : .english)
+        }
+        let manual = LayoutTokenFixture(table: table, language: .russian)
+        try manual.type(original)
+        try manual.option()
+        expectEqual(manual.text, alternate)
+        expectEqual(manual.language, .english)
+        try manual.option()
+        expectEqual(manual.text, original)
+        expectEqual(manual.language, .russian)
+    }
 }
