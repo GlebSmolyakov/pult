@@ -42,6 +42,7 @@ public enum LayoutLogEvent: String, CaseIterable {
     case dictionaryOriginalWord = "boundary: skip typed text is a word"
     case dictionaryAlternateUnknown = "boundary: skip other layout not a word"
     case convert = "boundary: convert"
+    case convertMixedPrefix = "convert mixed prefix"
     case convertByLetters = "convert by letters"
     case earlySwitch = "early switch"
     case convertByPairList = "convert by pair list"

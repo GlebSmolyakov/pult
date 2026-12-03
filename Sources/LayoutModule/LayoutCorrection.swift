@@ -15,6 +15,12 @@ public struct LayoutCandidate {
     public let original: String
     public let alternate: String
     public let language: LayoutLanguage
+    public var mixed = false
+    public var sourceLanguage: LayoutLanguage { mixed ? language.other : language }
+    public func mixedConversion(auto: Bool = true, excluded: Bool = false, secure: Bool = false, rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, known: (String, LayoutLanguage) -> Bool?) -> Bool {
+        guard mixed, LayoutDecision.allowed(auto: auto, excluded: excluded, secure: secure), (rule ?? vocabulary?.action(for: original)) != .keep else { return false }
+        return known(alternate.lowercased(), language.other) == true
+    }
     public static let singleLetterWords: [LayoutLanguage: Set<String>] = [.russian: ["а", "в", "и", "к", "о", "с", "у", "я"], .english: ["a", "i"]]
     public func shouldConvert(rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, previousContext: LayoutWordContext = .empty, known: (String, LayoutLanguage) -> Bool) -> Bool {
         conversionReason(rule: rule, vocabulary: vocabulary, previousContext: previousContext, known: known) != nil
@@ -23,6 +29,7 @@ public struct LayoutCandidate {
         conversion(rule: rule, vocabulary: vocabulary, previousContext: previousContext, known: known).reason
     }
     public func conversion(rule: LayoutRuleAction? = nil, vocabulary: LayoutVocabulary? = nil, previousContext: LayoutWordContext = .empty, known: (String, LayoutLanguage) -> Bool) -> Conversion {
+        if mixed { return Conversion(mixedConversion(rule: rule, vocabulary: vocabulary, known: known) ? .knownWord : nil) }
         if let rule = rule ?? vocabulary?.action(for: original) { return Conversion(rule == .convert ? .knownWord : nil) }
         let digits = (original + alternate).utf8.contains { (48...57).contains($0) }
         func isKnown(_ text: String, _ language: LayoutLanguage) -> Bool {
@@ -110,14 +117,16 @@ public struct LayoutCorrection {
     public let word: [LayoutStroke]
     public let boundary: LayoutReplayStroke
     public let previousContext: LayoutWordContext?
+    public let mixedOriginal: String?
     public private(set) var wordSuffix: [LayoutReplayStroke] = []
     public private(set) var tail: [LayoutReplayStroke] = []
     public private(set) var released = false
     public private(set) var cancelled = false
     public let deadline: TimeInterval
-    public init(word: [LayoutStroke], boundary: LayoutReplayStroke, now: TimeInterval, previousContext: LayoutWordContext? = nil) {
+    public init(word: [LayoutStroke], boundary: LayoutReplayStroke, now: TimeInterval, previousContext: LayoutWordContext? = nil, mixedOriginal: String? = nil) {
         self.word = word; self.boundary = boundary; self.deadline = now + 0.04
         self.previousContext = previousContext
+        self.mixedOriginal = mixedOriginal
     }
     public mutating func preserveWordSuffix(_ suffix: [LayoutReplayStroke]) {
         guard suffix.count < word.count, Array(word.suffix(suffix.count)) == suffix.map(\.stroke) else { return }
@@ -126,7 +135,7 @@ public struct LayoutCorrection {
     public mutating func release(now: TimeInterval) -> Bool {
         guard !released, !cancelled, now >= deadline else { return false }
         released = true
-        if [36, 48].contains(boundary.stroke.code) { cancelled = true }
+        if [36, 76, 48].contains(boundary.stroke.code) { cancelled = true }
         return true
     }
     public mutating func append(_ item: LayoutReplayStroke) {
@@ -139,7 +148,7 @@ public struct LayoutCorrection {
     }
     public var deletionCount: Int { word.count + (released ? 1 + tail.count : 0) }
     @discardableResult public func perform(table: LayoutTable, target: LayoutLanguage, select: () -> Bool, send: (LayoutReplayStroke) -> Bool) -> Bool {
-        guard !cancelled, !word.isEmpty, select() else { return false }
+        guard !cancelled, !word.isEmpty, mixedOriginal != nil || select() else { return false }
         for _ in 0..<deletionCount { if !send(LayoutReplayStroke(LayoutStroke(51))) { return false } }
         for stroke in word.dropLast(wordSuffix.count) {
             if !send(LayoutReplayStroke(stroke, text: table.string([stroke], in: target))) { return false }

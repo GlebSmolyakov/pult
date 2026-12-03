@@ -62,7 +62,7 @@ private struct SourceTyping {
         let previousCount = state.word.strokes.count
         let previouslyBlocked = state.word.blocked
         let overflowed = state.overflowed
-        let word = state.keyDown(code, flags: event.flags, table: table, language: language)
+        let word = state.keyDown(event, table: table, language: language)
         diagnostics.keyDown(code, flags: event.flags, boundary: table.isBoundary(stroke), previousCount: previousCount, previouslyBlocked: previouslyBlocked, word: state.word, overflowed: !overflowed && state.overflowed)
         if let word, LayoutDecision.candidate(word, current: language, table: table) == nil { messages.append(diagnostic.message) }
         return word
@@ -388,7 +388,58 @@ private func layoutMixedResetChecks(table: LayoutTable) throws {
     check(!manuallyReset.mixedLayout)
 }
 
+private func layoutMixedPrefixSourceChecks(table: LayoutTable) throws {
+    for firstHasUnicode in [true, false] {
+        var typed = SourceTyping(.english)
+        let keys = try require(table.strokes(for: "djitk", in: .english))
+        typed.key(try sourceEvent(keys[0], text: "d"), table: table)
+        typed.key(try sourceEvent(keys[1], text: firstHasUnicode ? "о" : "", sourcePID: 37), table: table)
+        expectEqual(typed.language, .english)
+        for stroke in keys.suffix(3) {
+            typed.key(try sourceEvent(stroke, text: table.string([stroke], in: .russian)), table: table)
+        }
+        expectEqual(typed.language, .russian)
+        expectEqual(typed.sourceMessages, ["run reset: layout switch via unicode mid-word"])
+        let mixed = typed.state.mixedWord(current: .russian, table: table)
+        if firstHasUnicode {
+            let candidate = try require(mixed)
+            expectEqual(candidate.candidate.original, "dошел")
+            expectEqual(candidate.candidate.alternate, "вошел")
+            expectEqual(candidate.correction(boundary: LayoutReplayStroke(LayoutStroke(49), text: " "), now: 0).mixedOriginal, "dошел")
+        } else {
+            check(mixed == nil)
+        }
+    }
+    for notification in [false, true] {
+        var typed = SourceTyping(.english)
+        for stroke in try require(table.strokes(for: "d", in: .english)) {
+            typed.key(try sourceEvent(stroke, text: "d"), table: table)
+        }
+        if notification { typed.notify(.russian) }
+        for stroke in try require(table.strokes(for: "jitk", in: .english)) {
+            typed.key(try sourceEvent(stroke, text: table.string([stroke], in: .russian)), table: table)
+        }
+        expectEqual(typed.language, .russian)
+        expectEqual(typed.sourceMessages, ["run reset: layout switch via \(notification ? "tis" : "unicode") mid-word"])
+        let mixed = try require(typed.state.mixedWord(current: typed.language, table: table))
+        expectEqual(mixed.candidate.original, "dошел")
+        expectEqual(mixed.candidate.alternate, "вошел")
+        check(mixed.candidate.shouldConvert { text, language in text == "вошел" && language == .russian })
+        expectEqual(try typed.key(sourceEvent(LayoutStroke(49), text: " "), table: table), [])
+        var visible = "dошел"
+        let plan = mixed.correction(boundary: LayoutReplayStroke(LayoutStroke(49), text: " "), now: 0)
+        check(plan.perform(table: table, target: .russian, select: { check(false, "mixed word must preserve layout"); return false }, send: { item in
+            if item.stroke.code == 51 { visible.removeLast() }
+            else { visible += item.text ?? table.string([item.stroke], in: .russian) }
+            return true
+        }))
+        expectEqual(visible, "вошел")
+        check(typed.state.mixedWord(current: .russian, table: table) == nil)
+    }
+}
+
 func layoutSourceChecks(table: LayoutTable) throws {
+    try layoutMixedPrefixSourceChecks(table: table)
     try layoutLeadingPunctuationChecks()
     try layoutMixedSourceChecks(table: table)
     try layoutMixedResetChecks(table: table)

@@ -368,20 +368,25 @@ public struct LayoutReplacement {
     public let trailingSpace: Bool
     public let tail: [LayoutReplayStroke]
     public let replacementText: String?
+    public let renderedWord: [LayoutReplayStroke]?
     let translatesQuotes: Bool
-    public init(word: [LayoutStroke], target: LayoutLanguage, trailingSpace: Bool, tail: [LayoutReplayStroke] = [], translatesQuotes: Bool = false, replacementText: String? = nil) {
+    public init(word: [LayoutStroke], target: LayoutLanguage, trailingSpace: Bool, tail: [LayoutReplayStroke] = [], translatesQuotes: Bool = false, replacementText: String? = nil, renderedWord: [LayoutReplayStroke]? = nil) {
         self.word = word; self.target = target; self.trailingSpace = trailingSpace; self.tail = tail
         self.translatesQuotes = translatesQuotes
         self.replacementText = replacementText
+        self.renderedWord = renderedWord
     }
     @discardableResult public func perform(table: LayoutTable, select: (LayoutLanguage) -> Bool, send: (LayoutStroke) -> Bool, sendText: (LayoutStroke, String) -> Bool = { _, _ in false }) -> Bool {
         if let replacementText {
             guard word.count == 1, tail.isEmpty, !trailingSpace, replacementText.count == 1 else { return false }
             return send(LayoutStroke(51)) && sendText(word[0], replacementText)
         }
-        guard !word.isEmpty, word.count + tail.count <= 512, select(target) else { return false }
+        guard renderedWord == nil || renderedWord?.map(\.stroke) == word else { return false }
+        guard !word.isEmpty, word.count + tail.count <= 512, renderedWord != nil || select(target) else { return false }
         for _ in 0..<(word.count + tail.count + (trailingSpace ? 1 : 0)) { if !send(LayoutStroke(51)) { return false } }
-        for stroke in word { if !sendText(stroke, table.string([stroke], in: target)) { return false } }
+        for item in renderedWord ?? word.map({ LayoutReplayStroke($0, text: table.string([$0], in: target)) }) {
+            if !sendText(item.stroke, item.text ?? table.string([item.stroke], in: target)) { return false }
+        }
         if trailingSpace && !send(LayoutStroke(49)) { return false }
         var replay = LayoutBoundaryReplay()
         if trailingSpace { _ = replay.rendered(LayoutReplayStroke(LayoutStroke(49)), table: table, target: target) }
