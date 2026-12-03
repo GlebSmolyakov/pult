@@ -5,6 +5,7 @@ let package = Package(
     name: "Pult",
     platforms: [.macOS(.v15)],
     products: [
+        .library(name: "BrathArt", targets: ["BrathArt"]),
         .library(name: "PultCore", targets: ["PultCore"]),
         .library(name: "ClipboardModule", targets: ["ClipboardModule"]),
         .library(name: "ScreenshotModule", targets: ["ScreenshotModule"]),
@@ -14,6 +15,7 @@ let package = Package(
     ],
     dependencies: [.package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1")],
     targets: [
+        .target(name: "BrathArt", linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("Metal")]),
         .target(name: "PultCore"),
         .target(name: "PultUpdateProtocol"),
         .target(name: "PultUpdates", dependencies: ["PultCore", "PultUpdateProtocol"]),
@@ -23,7 +25,7 @@ let package = Package(
         .target(name: "ClipboardModule", dependencies: ["PultCore"], linkerSettings: [.linkedLibrary("sqlite3")]),
         .target(name: "PultSettingsUI", dependencies: ["PultCore", "ClipboardModule", "ScreenshotModule"], path: "Sources/Pult", exclude: ["AppDelegate.swift", "FrameRendering.swift", "main.swift"], sources: ["SettingsView.swift"]),
         .executableTarget(name: "Pult", dependencies: ["PultCore", "ClipboardModule", "ScreenshotModule", "LayoutModule", "PultSettingsUI", "PultUpdates"], exclude: ["SettingsView.swift"]),
-        .executableTarget(name: "PultChecks", dependencies: ["ClipboardModule", "PultCore", "ScreenshotModule", "LayoutModule", "PultSettingsUI", "PultUpdates", "PultUpdateProtocol"])
+        .executableTarget(name: "PultChecks", dependencies: ["ClipboardModule", "PultCore", "ScreenshotModule", "LayoutModule", "PultSettingsUI", "PultUpdates", "PultUpdateProtocol", "BrathArt"])
     ],
     swiftLanguageModes: [.v5]
 )

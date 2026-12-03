@@ -37,6 +37,10 @@ func makeStore() throws -> ClipStore {
 }
 
 MainActor.assumeIsolated {
+    if CommandLine.arguments.dropFirst().first == "--brath-measure-glow" {
+        do { try brathArtChecks(); try brathMeasureGlow(); exit(failureCount == 0 ? 0 : 1) }
+        catch { print("Проверка свечения Brath: \(error)"); exit(1) }
+    }
     if CommandLine.arguments.dropFirst().first == "--early-switch-benchmark" {
         do { try layoutEarlySwitchBenchmark(live: CommandLine.arguments.contains("--live")); exit(0) }
         catch { print("early switch benchmark: \(error)"); exit(1) }
@@ -46,6 +50,7 @@ MainActor.assumeIsolated {
         catch { print("layout benchmark: \(error)"); exit(1) }
     }
     let tests: [(String, () throws -> Void)] = [
+        ("Спрайты и форма Brath", brathArtChecks),
         ("main stalls and large copies", mainStallChecks),
         ("export ownership and history shutdown", exportOwnershipAndHistoryShutdownChecks),
         ("updates", updateChecks),
