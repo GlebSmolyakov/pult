@@ -17,6 +17,10 @@ enum BrathLog {
         case .pose(.squint): name = "pose squint"
         case .pose(.idle): name = "pose idle"
         case .pose(.play(let kind, _)): name = "pose play \(kind)"
+        case .pose(.lie): name = "pose lie"
+        case .pose(.fallAsleep): name = "pose fallAsleep"
+        case .pose(.sleep): name = "pose sleep"
+        case .pose(.wake): name = "pose wake"
         case .glow(.eat): name = "glow eat"
         case .glow(.snap): name = "glow snap"
         case .hide: name = "hide"
@@ -51,8 +55,10 @@ public final class NotchWindow: BrathPanel {
     private var glowEvent: BrathGlowEvent?
     private var glowStart: TimeInterval = 0
     private var notch: CGRect
-    private var side: BrathSide?
-    private var pose: BrathPose = .run(frame: 0)
+    private var side: BrathSide? = .right
+    private var hiddenByHover = false
+    private var lastHoverPoll: TimeInterval = -.infinity
+    private var pose: BrathPose = .idle(frame: 0)
     private var poseStart: TimeInterval = 0
     private var lastFrame: TimeInterval = -.infinity
     private var images: [String: CGImage] = [:]
@@ -88,6 +94,7 @@ public final class NotchWindow: BrathPanel {
         isFloatingPanel = true
         level = Self.overlayLevel
         acceptsMouseMovedEvents = true
+        ignoresMouseEvents = true
         isReleasedWhenClosed = false
         surface.wantsLayer = true
         surface.layer?.isGeometryFlipped = true
@@ -137,11 +144,18 @@ public final class NotchWindow: BrathPanel {
             BrathLog.logger.notice("glow start")
         case .peek(let value):
             side = value
+            hiddenByHover = false
+            lastHoverPoll = -.infinity
             layoutForm()
         case .hideBehindNotch:
+            stopGlow()
+            hiddenByHover = true
+            ignoresMouseEvents = true
             side = nil
             layoutForm()
         case .hide:
+            hiddenByHover = false
+            ignoresMouseEvents = true
             stopGlow()
             orderOut(nil)
         case .show: orderFrontRegardless()
@@ -150,11 +164,8 @@ public final class NotchWindow: BrathPanel {
 
     public func animate(now: TimeInterval) {
         guard isVisible && isOnActiveSpace else { stopGlow(); return }
-        let point = CGPoint(x: NSEvent.mouseLocation.x - frame.minX, y: frame.maxY - NSEvent.mouseLocation.y)
-        let inside = surface.bounds.contains(point) && surface.shape?.contains(point) == true
-        ignoresMouseEvents = !inside
-        onHover?(inside)
-        let rate: Double = 10
+        pollHover(location: NSEvent.mouseLocation, now: now)
+        let rate = pose.animationRate
         guard !lastFrame.isFinite || Int(now * rate) != Int(lastFrame * rate) else { return }
         lastFrame = now
         CATransaction.begin()
@@ -164,12 +175,7 @@ public final class NotchWindow: BrathPanel {
             let current = Self.animationPose(pose, elapsed: now - poseStart, reduceMotion: reduceMotion)
             let image = sprite(current)
             spriteLayer.contents = image
-            let pixels = brathSprite(current).pixels
-            let ink = inkBounds(pixels)
-            let wingX = side == .left ? 0 : notch.width
-            let offset = BrathGeometry.spriteOffsetTowardNotch * (side == .left ? 1 : -1)
-            let x = wingX + BrathGeometry.wingWidth / 2 + offset - ink.midX
-            spriteLayer.frame = CGRect(x: x, y: 16 - ink.midY, width: CGFloat(pixels[0].count * 2), height: CGFloat(pixels.count * 2))
+            spriteLayer.frame = Self.spriteFrame(pose, elapsed: now - poseStart, reduceMotion: reduceMotion, notchWidth: notch.width, side: side)
         }
         if let event = glowEvent, let overlay = glowLayer {
             let elapsed = now - glowStart
@@ -227,14 +233,38 @@ public final class NotchWindow: BrathPanel {
         glowEvent = nil
     }
 
+    public static func containsWing(location: CGPoint, notch: CGRect) -> Bool {
+        CGRect(x: notch.maxX, y: notch.maxY - 32, width: BrathGeometry.wingWidth, height: 32).contains(location)
+    }
+
+    public func pollHover(location: CGPoint, now: TimeInterval, force: Bool = false) {
+        guard now.isFinite, side != nil || hiddenByHover else { return }
+        if hiddenByHover && !force && now - lastHoverPoll < 0.25 { return }
+        lastHoverPoll = now
+        let inside = Self.containsWing(location: location, notch: notch)
+        ignoresMouseEvents = hiddenByHover || !inside
+        onHover?(inside)
+    }
+
+    public static func spriteFrame(_ pose: BrathPose, elapsed: TimeInterval, reduceMotion: Bool, notchWidth: CGFloat, side: BrathSide) -> CGRect {
+        let current = animationPose(pose, elapsed: elapsed, reduceMotion: reduceMotion)
+        let pixels = brathSprite(current).pixels
+        let ink = inkBounds(pixels)
+        let wingX = side == .left ? 0 : notchWidth
+        let offset = BrathGeometry.spriteOffsetTowardNotch * (side == .left ? 1 : -1)
+        let travel = spriteTravel(pose, elapsed: elapsed, reduceMotion: reduceMotion)
+        let x = wingX + BrathGeometry.wingWidth / 2 + offset - ink.midX + travel
+        return CGRect(x: x, y: 16 - ink.midY, width: CGFloat(pixels[0].count * 2), height: CGFloat(pixels.count * 2))
+    }
+
+    public static func spriteTravel(_ pose: BrathPose, elapsed: TimeInterval, reduceMotion: Bool) -> CGFloat {
+        guard case .run = pose, !reduceMotion, elapsed.isFinite else { return 0 }
+        let phase = Int(max(0, elapsed).truncatingRemainder(dividingBy: 1.6) * 2.5)
+        return [CGFloat(0), -1, -2, -1][min(3, phase)]
+    }
+
     public static func animationPose(_ pose: BrathPose, elapsed: TimeInterval, reduceMotion: Bool) -> BrathPose {
-        guard !reduceMotion else { return pose.atFrame(0) }
-        let time = elapsed.isFinite ? max(0, elapsed) : 0
-        if case .run = pose, time.truncatingRemainder(dividingBy: 4) >= 3.8 {
-            return .idle(frame: 1)
-        }
-        let cycle = Double(pose.frameCount) / 10
-        return pose.atFrame(Int((time.truncatingRemainder(dividingBy: cycle) * 10 + 0.0000001).rounded(.down)))
+        pose.animated(elapsed: elapsed, reduceMotion: reduceMotion)
     }
 
     private func sprite(_ pose: BrathPose) -> CGImage {
@@ -245,7 +275,7 @@ public final class NotchWindow: BrathPanel {
         return image
     }
 
-    private func inkBounds(_ pixels: [[Int]]) -> CGRect {
+    private static func inkBounds(_ pixels: [[Int]]) -> CGRect {
         pixels.enumerated().reduce(CGRect.null) { bounds, row in
             row.element.enumerated().reduce(bounds) { result, cell in
                 cell.element < 0 ? result : result.union(CGRect(x: cell.offset * 2, y: row.offset * 2, width: 2, height: 2))

@@ -27,45 +27,39 @@ public final class BrathDirector {
     }
 
     private var gate = BrathReactionGate()
-    private var peek: BrathPeek
+    private var schedule: BrathPeek
     private var lastTime: TimeInterval
     private var activeTime: TimeInterval = 0
-    private var nextPeek: TimeInterval?
-    private var peekUntil: TimeInterval?
-    private var reactionUntil: TimeInterval?
-    private var side: BrathSide?
-    private var nextSide: BrathSide = .left
+    private var nextPlay: TimeInterval
+    private var actionUntil: TimeInterval?
+    private var pose: BrathPose = .idle(frame: 0)
+    private var sleeping = false
+    private var lastEvent: TimeInterval?
     private var locked = false
     private var started = false
     private var inside = false
-    private var hideAfterHover: TimeInterval?
-    private var immediatePeekPending: Bool
-    private var playfulPeek = 0
-    private var idlePaused = false
-    private var lastEvent: TimeInterval?
+    private var returnAfterHover: TimeInterval?
+    private var playfulGame = 0
 
     public init(now: TimeInterval, peek: BrathPeek = BrathPeek(), peekImmediately: Bool = false) {
-        immediatePeekPending = peekImmediately
-        lastTime = now
+        lastTime = now.isFinite ? now : 0
         var schedule = peek
-        nextPeek = schedule.next(now: 0)
-        self.peek = schedule
+        nextPlay = peekImmediately ? 0 : schedule.next(now: 0)
+        self.schedule = schedule
     }
 
+    public var hoverReturnDeadline: TimeInterval? { returnAfterHover }
+
+    private var hiddenByHover: Bool { inside || returnAfterHover != nil }
+
     public func handle(_ event: BrathEvent, at now: TimeInterval) -> [BrathCue] {
-        guard event != .quit, now.isFinite else { return [] }
+        guard event != .quit, now.isFinite, !locked else { return [] }
         advance(to: now)
         lastEvent = now
-        let resumed = idlePaused
-        if resumed {
-            idlePaused = false
-            nextPeek = peek.next(now: activeTime)
-        }
         let reaction = gate.react(to: event, at: now)
-        guard reaction != .none, !locked else { return [] }
-        if !resumed || inside { nextPeek = nil }
-        started = true
-        var cues: [BrathCue] = side == nil ? reveal() : []
+        guard reaction != .none else { return [] }
+        sleeping = false
+        var cues = presentIfNeeded()
         let duration: TimeInterval
         switch reaction {
         case .eat: duration = 1.5
@@ -73,15 +67,19 @@ public final class BrathDirector {
         case .hop: duration = 0.6
         case .chew, .none: duration = 0.8
         }
-        reactionUntil = activeTime + duration
-        peekUntil = reactionUntil
+        actionUntil = activeTime + duration
+        nextPlay = schedule.next(now: actionUntil!)
         switch reaction {
         case .eat(let glow):
-            cues.append(.pose(.eat(frame: 0)))
-            if glow { cues.append(.glow(.eat)) }
-        case .chew: cues.append(.pose(.eat(frame: 0)))
-        case .squint: cues += [.pose(.squint), .glow(.snap)]
-        case .hop: cues.append(.pose(.hop(frame: 0)))
+            pose = .eat(frame: 0)
+            cues.append(.pose(pose))
+            if glow && !hiddenByHover { cues.append(.glow(.eat)) }
+        case .chew: pose = .eat(frame: 0); cues.append(.pose(pose))
+        case .squint:
+            pose = .squint
+            cues.append(.pose(pose))
+            if !hiddenByHover { cues.append(.glow(.snap)) }
+        case .hop: pose = .hop(frame: 0); cues.append(.pose(pose))
         case .none: break
         }
         return cues
@@ -89,65 +87,55 @@ public final class BrathDirector {
 
     public func tick(now: TimeInterval, idleSeconds: TimeInterval, locked: Bool) -> [BrathCue] {
         guard now.isFinite else { return [] }
-        var cues: [BrathCue] = []
-        if !started { started = true; cues.append(.hideBehindNotch) }
         advance(to: now, paused: self.locked || locked)
+        var cues: [BrathCue] = []
         if locked != self.locked {
             self.locked = locked
-            cues.append(locked ? .hide : .show)
-            if locked { cues += resetPresentation(at: now) }
+            if locked {
+                inside = false
+                returnAfterHover = nil
+                actionUntil = nil
+                pose = sleeping ? .sleep(frame: 0) : .idle(frame: 0)
+                nextPlay = schedule.next(now: activeTime)
+                started = false
+                return [.hide]
+            }
         }
-        guard !locked else { return cues }
-        if let until = reactionUntil, activeTime >= until {
-            reactionUntil = nil
-            cues.append(.pose(.run(frame: 0)))
+        guard !locked else { return [] }
+        cues += presentIfNeeded()
+        if let until = returnAfterHover, now >= until {
+            returnAfterHover = nil
+            cues.append(.peek(.right))
         }
+        let inputIdle = idleSeconds.isFinite && idleSeconds >= 0 ? idleSeconds : 0
         let eventIdle = lastEvent.map { max(0, now - $0) } ?? .infinity
-        let paused = idleSeconds >= 300 && eventIdle >= 300
-        if paused != idlePaused {
-            idlePaused = paused
-            if paused {
-                nextPeek = nil
-                immediatePeekPending = false
-                peekUntil = nil
-                if !inside && hideAfterHover == nil && side != nil {
-                    side = nil
-                    cues.append(.hideBehindNotch)
-                }
-            } else {
-                nextPeek = peek.next(now: activeTime)
+        let shouldSleep = min(inputIdle, eventIdle) >= 120
+        if shouldSleep && !sleeping {
+            sleeping = true
+            pose = .fallAsleep(frame: 0)
+            actionUntil = activeTime + 0.5
+            cues.append(.pose(pose))
+        } else if !shouldSleep && sleeping {
+            sleeping = false
+            pose = .wake(frame: 0)
+            actionUntil = activeTime + 0.8
+            nextPlay = schedule.next(now: activeTime)
+            cues.append(.pose(pose))
+        } else if let until = actionUntil, activeTime >= until {
+            actionUntil = nil
+            pose = sleeping ? .sleep(frame: 0) : .idle(frame: 0)
+            if !sleeping { nextPlay = schedule.next(now: activeTime) }
+            cues.append(.pose(pose))
+        }
+        if !sleeping && actionUntil == nil && activeTime >= nextPlay {
+            switch playfulGame % 3 {
+            case 0: pose = .run(frame: 0)
+            case 1: pose = .play(kind: .tumble, frame: 0)
+            default: pose = .play(kind: .groom, frame: 0)
             }
-        }
-        if let until = hideAfterHover, now >= until {
-            hideAfterHover = nil
-            if activeTime >= (peekUntil ?? activeTime) {
-                peekUntil = nil
-                side = nil
-                nextPeek = idlePaused ? nil : peek.next(now: activeTime)
-                cues.append(.hideBehindNotch)
-            }
-        }
-        guard !idlePaused else { return cues }
-        if immediatePeekPending {
-            nextPeek = activeTime
-            immediatePeekPending = false
-        }
-        if let until = peekUntil, activeTime >= until {
-            peekUntil = nil
-            if !inside && hideAfterHover == nil {
-                side = nil
-                if nextPeek == nil { nextPeek = peek.next(now: activeTime) }
-                cues.append(.hideBehindNotch)
-            }
-        }
-        if side == nil, let nextPeek, activeTime >= nextPeek {
-            self.nextPeek = nil
-            cues += reveal()
-            peekUntil = activeTime + peek.duration()
-            playfulPeek = (playfulPeek + 1) % 3
-            if playfulPeek != 1 {
-                cues.append(.pose(.play(kind: playfulPeek == 2 ? .tumble : .groom, frame: 0)))
-            } else { cues.append(.pose(.run(frame: 0))) }
+            playfulGame += 1
+            actionUntil = activeTime + schedule.duration()
+            cues.append(.pose(pose))
         }
         return cues
     }
@@ -155,15 +143,13 @@ public final class BrathDirector {
     public func hover(_ inside: Bool, at now: TimeInterval) -> [BrathCue] {
         guard now.isFinite, !locked, inside != self.inside else { return [] }
         advance(to: now)
+        let wasHidden = hiddenByHover
         self.inside = inside
         if inside {
-            started = true
-            hideAfterHover = nil
-            nextPeek = nil
-            guard side == nil else { return [] }
-            return reveal() + [.pose(.run(frame: 0))]
+            returnAfterHover = nil
+            return wasHidden ? [] : [.hideBehindNotch]
         }
-        hideAfterHover = now + 0.4
+        returnAfterHover = now + 0.4
         return []
     }
 
@@ -171,25 +157,24 @@ public final class BrathDirector {
         guard now.isFinite else { return [] }
         advance(to: now)
         inside = false
-        hideAfterHover = nil
-        side = nil
-        peekUntil = nil
-        reactionUntil = nil
-        nextPeek = idlePaused ? nil : peek.next(now: activeTime)
-        started = true
-        return [.hideBehindNotch, .pose(.run(frame: 0))]
+        returnAfterHover = nil
+        started = false
+        return locked ? [.hide] : presentIfNeeded()
     }
 
     public func screensChanged(at now: TimeInterval) -> [BrathCue] {
         guard now.isFinite else { return [] }
-        _ = resetPresentation(at: now)
-        return [.hide, .pose(.run(frame: 0))]
+        advance(to: now)
+        inside = false
+        returnAfterHover = nil
+        started = false
+        return [.hide]
     }
 
-    private func reveal() -> [BrathCue] {
-        side = nextSide
-        nextSide = nextSide == .left ? .right : .left
-        return [.peek(side!)]
+    private func presentIfNeeded() -> [BrathCue] {
+        guard !started else { return [] }
+        started = true
+        return [.show, hiddenByHover ? .hideBehindNotch : .peek(.right), .pose(pose)]
     }
 
     private func advance(to now: TimeInterval, paused: Bool = false) {

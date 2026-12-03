@@ -10,12 +10,10 @@ import BrathProtocol
         self.defaults = defaults
     }
 
-    public var showsSetting: Bool { defaults.object(forKey: "brathEnabled") != nil }
-
     public var isEnabled: Bool {
-        get { defaults.bool(forKey: "brathEnabled") }
+        get { defaults.object(forKey: "brathEnabled") == nil || defaults.bool(forKey: "brathEnabled") }
         set {
-            guard newValue != isEnabled else { return }
+            guard newValue != isEnabled || defaults.object(forKey: "brathEnabled") == nil else { return }
             defaults.set(newValue, forKey: "brathEnabled")
             NotificationCenter.default.post(name: Self.didChange, object: self)
         }

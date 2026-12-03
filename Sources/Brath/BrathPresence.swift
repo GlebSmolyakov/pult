@@ -141,6 +141,10 @@ public final class BrathPresence: NSObject, NSApplicationDelegate {
 
     private func step() {
         let now = ProcessInfo.processInfo.systemUptime
+        if let panel, panel.isVisible && panel.isOnActiveSpace {
+            let returnDue = director.hoverReturnDeadline.map { now >= $0 } ?? false
+            panel.pollHover(location: NSEvent.mouseLocation, now: now, force: returnDue)
+        }
         apply(director.tick(now: now, idleSeconds: Self.idleSeconds(), locked: locked || displaySleeping || machineSleeping))
         panel?.animate(now: now)
         status?.animate(now: now)

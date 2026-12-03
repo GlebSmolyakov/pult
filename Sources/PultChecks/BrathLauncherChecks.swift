@@ -59,15 +59,13 @@ import BrathApp
     let defaults = try require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let preferences = BrathPreferences(defaults: defaults)
-    check(!preferences.isEnabled, "Brath выключен по умолчанию")
-    check(!preferences.showsSetting, "выключатель Brath скрыт, пока Brath не включали")
+    check(preferences.isEnabled, "Brath включён по умолчанию")
     preferences.isEnabled = true
     check(defaults.bool(forKey: "brathEnabled"))
     check(BrathPreferences(defaults: defaults).isEnabled, "включение сохранено")
     preferences.isEnabled = false
     check(!defaults.bool(forKey: "brathEnabled"))
     check(!BrathPreferences(defaults: defaults).isEnabled, "выбор сохранён")
-    check(preferences.showsSetting, "выключатель остаётся у того, кто включал Brath")
     var disabledLaunches = 0
     var disabledQuits = 0
     let disabled = BrathLauncher(enabled: false, now: { clock }, launch: { disabledLaunches += 1 }, quit: { disabledQuits += 1 })

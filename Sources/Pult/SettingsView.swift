@@ -260,7 +260,7 @@ public struct SettingsPermissionState {
             button.action = #selector(togglePart(_:))
         }
         group("Приложение", rows: [("", login), ("", loginStatus), ("Оформление", appearanceChoice), ("Запись буфера", pause)])
-        group("Части Хомяка", rows: [("", clipboardPart), ("", screenshotsPart), ("", layoutPart)] + (brathPreferences.showsSetting ? [("", brath)] : []))
+        group("Части Хомяка", rows: [("", clipboardPart), ("", screenshotsPart), ("", layoutPart), ("", brath)])
         group("История", rows: [("Хранение", NSTextField(labelWithString: "на этом Mac, зашифровано")), ("", clearButton)])
         automaticUpdates.target = self; automaticUpdates.action = #selector(toggleUpdates)
         automaticUpdates.identifier = NSUserInterfaceItemIdentifier("automaticUpdates")

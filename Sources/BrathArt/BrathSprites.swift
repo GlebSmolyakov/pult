@@ -8,12 +8,14 @@ public enum BrathPose: Equatable {
     case run(frame: Int), eat(frame: Int), squint, hop(frame: Int)
     case idle(frame: Int), play(kind: BrathPlayKind, frame: Int)
 
+    case lie, fallAsleep(frame: Int), sleep(frame: Int), wake(frame: Int)
+
     public var frameCount: Int {
         switch self {
         case .run: return 4
-        case .eat, .hop, .play: return 3
-        case .idle: return 2
-        case .squint: return 1
+        case .eat, .hop, .play, .fallAsleep, .wake: return 3
+        case .idle, .sleep: return 2
+        case .squint, .lie: return 1
         }
     }
 
@@ -25,14 +27,42 @@ public enum BrathPose: Equatable {
         case .hop: return .hop(frame: index)
         case .idle: return .idle(frame: index)
         case .play(let kind, _): return .play(kind: kind, frame: index)
-        case .squint: return self
+        case .fallAsleep: return .fallAsleep(frame: index)
+        case .sleep: return .sleep(frame: index)
+        case .wake: return .wake(frame: index)
+        case .squint, .lie: return self
         }
+    }
+
+    public var isPlayful: Bool {
+        switch self {
+        case .run, .play: return true
+        default: return false
+        }
+    }
+
+    public var animationRate: Double {
+        if case .sleep = self { return 2 }
+        return 10
+    }
+
+    public func animated(elapsed: TimeInterval, reduceMotion: Bool) -> BrathPose {
+        if reduceMotion { return isPlayful ? .idle(frame: 0) : atFrame(0) }
+        let time = elapsed.isFinite ? max(0, elapsed) : 0
+        if case .idle = self { return .idle(frame: time.truncatingRemainder(dividingBy: 4) >= 3.8 ? 1 : 0) }
+        switch self {
+        case .fallAsleep, .wake:
+            return atFrame(Int(min(Double(frameCount - 1), time * animationRate)))
+        default: break
+        }
+        let cycle = Double(frameCount) / animationRate
+        return atFrame(Int((time.truncatingRemainder(dividingBy: cycle) * animationRate + 0.0000001).rounded(.down)))
     }
 
     fileprivate var frame: Int {
         switch self {
-        case .run(let frame), .eat(let frame), .hop(let frame), .idle(let frame), .play(_, let frame): return frame
-        case .squint: return 0
+        case .run(let frame), .eat(let frame), .hop(let frame), .idle(let frame), .play(_, let frame), .fallAsleep(let frame), .sleep(let frame), .wake(let frame): return frame
+        case .squint, .lie: return 0
         }
     }
 }
@@ -238,6 +268,43 @@ private struct SpriteArt {
         return sprite
     }
 
+    func lying(closed: Bool, breathing: Bool = false) -> PixelSprite {
+        var sprite = PixelSprite(width: 16, height: 12)
+        let top = breathing ? 3 : 4
+        sprite.oval(2, top, 12, 11 - top, 0)
+        sprite.oval(3, top, 10, 10 - top, 2)
+        sprite.oval(4, top + 1, 8, 3, 3)
+        sprite.oval(2, 5, 7, 5, 4)
+        sprite.oval(3, 3, 3, 3, 0)
+        sprite.box(4, 4, 1, 1, 7)
+        sprite.box(4, 7, 2, 1, 5)
+        if !closed { sprite.box(5, 6, 1, 1, 6) }
+        sprite.box(2, 8, 1, 1, 7)
+        sprite.oval(5, 9, 4, 2, 0)
+        sprite.box(6, 9, 2, 1, 3)
+        sprite.box(10, 10, 3, 1, 8)
+        return sprite
+    }
+
+    func fallingAsleep(_ frame: Int) -> PixelSprite {
+        if frame == 0 { return lying(closed: false) }
+        var sprite = lying(closed: true)
+        if frame == 1 { sprite.box(4, 7, 1, 1, 4) }
+        return sprite
+    }
+
+    func waking(_ frame: Int) -> PixelSprite {
+        if frame == 0 { return lying(closed: false) }
+        if frame == 2 { return idle(0) }
+        var sprite = idle(1)
+        sprite.oval(1, 2, 3, 3, 0)
+        sprite.oval(11, 2, 3, 3, 0)
+        sprite.box(2, 3, 1, 1, 3)
+        sprite.box(12, 3, 1, 1, 3)
+        sprite.box(7, 6, 1, 2, 5)
+        return sprite
+    }
+
     func play(_ kind: BrathPlayKind, _ frame: Int) -> PixelSprite {
         if kind == .groom {
             var sprite = idle(frame == 1 ? 1 : 0)
@@ -273,6 +340,10 @@ public func brathSprite(_ pose: BrathPose) -> PixelSprite {
     case .squint: return art.hamster(.snap)
     case .idle(let frame): return art.idle(frame)
     case .play(let kind, let frame): return art.play(kind, frame)
+    case .lie: return art.lying(closed: false)
+    case .fallAsleep(let frame): return art.fallingAsleep(frame)
+    case .sleep(let frame): return art.lying(closed: true, breathing: frame == 1)
+    case .wake(let frame): return art.waking(frame)
     }
 }
 

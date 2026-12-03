@@ -16,6 +16,9 @@ func brathArtChecks() throws {
     let cycles: [(String, [BrathPose])] = [
         ("Бег", (0..<4).map { .run(frame: $0) }),
         ("Моргание", (0..<2).map { .idle(frame: $0) }),
+        ("Засыпание", (0..<3).map { .fallAsleep(frame: $0) }),
+        ("Дыхание во сне", (0..<2).map { .sleep(frame: $0) }),
+        ("Потягивание", (0..<3).map { .wake(frame: $0) }),
         ("Жевание", (0..<3).map { .eat(frame: $0) }),
         ("Подскок", (0..<3).map { .hop(frame: $0) }),
         ("Кувырок", (0..<3).map { .play(kind: .tumble, frame: $0) }),
@@ -32,6 +35,9 @@ func brathArtChecks() throws {
             case .eat: raw = .eat(frame: frame)
             case .hop: raw = .hop(frame: frame)
             case .idle: raw = .idle(frame: frame)
+            case .fallAsleep: raw = .fallAsleep(frame: frame)
+            case .sleep: raw = .sleep(frame: frame)
+            case .wake: raw = .wake(frame: frame)
             case .play(let kind, _): raw = .play(kind: kind, frame: frame)
             default: raw = poses[0]
             }
@@ -44,6 +50,7 @@ func brathArtChecks() throws {
         }
     }
     let fixtures: [(BrathPose, String, UInt64?)] = [
+        (.lie, "Лёжа", nil),
         (.run(frame: 0), "Бег", 10304288979644236136),
         (.eat(frame: 0), "Еда", 4429192577812542651),
         (.squint, "Снимок", 1577515813965398307),
