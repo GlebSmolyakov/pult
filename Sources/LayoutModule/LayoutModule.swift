@@ -90,7 +90,7 @@ public final class LayoutModule {
     }
     public func start() {
         settings.layoutVocabulary.importSeed()
-        do { table = try LayoutTable() } catch { failure = error.localizedDescription; diagnostics.updateInactive(.noTable); return }
+        do { table = try LayoutTable(russianSourceID: LayoutLanguage.russianSourceID()) } catch { failure = error.localizedDescription; diagnostics.updateInactive(.noTable); return }
         _ = LayoutTable.current()
         LayoutFrontmost.shared.update()
         let available = NSSpellChecker.shared.availableLanguages
@@ -118,9 +118,11 @@ public final class LayoutModule {
             self?.refreshSource()
             self?.refresh()
         }
-        for name in [kTISNotifySelectedKeyboardInputSourceChanged as String, kTISNotifyEnabledKeyboardInputSourcesChanged as String] {
-            sourceObservers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in self?.refreshSource() })
-        }
+        sourceObservers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main) { [weak self] _ in self?.refreshSource() })
+        sourceObservers.append(DistributedNotificationCenter.default().addObserver(forName: Notification.Name(kTISNotifyEnabledKeyboardInputSourcesChanged as String), object: nil, queue: .main) { [weak self] _ in
+            self?.refreshTable()
+            self?.refreshSource()
+        })
         observers.append(NotificationCenter.default.addObserver(forName: NSTextInputContext.keyboardSelectionDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.refreshSource() })
         createTap()
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in self?.createTap() }
@@ -156,6 +158,13 @@ public final class LayoutModule {
         invalidate(reason: currentPID != LayoutFrontmost.shared.pid ? .appSwitch : nil, resetReason: currentPID != LayoutFrontmost.shared.pid ? .appSwitch : .refresh)
         currentPID = LayoutFrontmost.shared.pid
         updateInactive()
+    }
+    private func refreshTable() {
+        let sourceID = LayoutLanguage.russianSourceID()
+        lock.lock(); defer { lock.unlock() }
+        guard let current = table, current.sourceID(for: .russian) != sourceID, let rebuilt = try? LayoutTable(russianSourceID: sourceID) else { return }
+        table = rebuilt
+        invalidate(reason: .layoutSwitch, sourceOrigin: .tis)
     }
     private func refreshSource() {
         let language = LayoutTable.sourceChanged()

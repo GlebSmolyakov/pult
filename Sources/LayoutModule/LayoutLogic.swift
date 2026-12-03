@@ -7,6 +7,19 @@ public enum LayoutLanguage: String, CaseIterable {
     case english = "com.apple.keylayout.ABC"
     public var other: Self { self == .russian ? .english : .russian }
     public var dictionary: String { self == .russian ? "ru" : "en" }
+    public static let macRussianSourceID = "com.apple.keylayout.Russian"
+    public init?(sourceID: String) {
+        if sourceID == Self.macRussianSourceID { self = .russian } else { self.init(rawValue: sourceID) }
+    }
+    public static func russianSourceID(enabled: [String]) -> String {
+        enabled.contains(macRussianSourceID) && !enabled.contains(russian.rawValue) ? macRussianSourceID : russian.rawValue
+    }
+    public static func russianSourceID() -> String {
+        let list = TISCreateInputSourceList(nil, false).takeRetainedValue() as! [TISInputSource]
+        return russianSourceID(enabled: list.compactMap { source in
+            TISGetInputSourceProperty(source, kTISPropertyInputSourceID).map { Unmanaged<CFString>.fromOpaque($0).takeUnretainedValue() as String }
+        })
+    }
 }
 
 public enum LayoutWordContext: Equatable {
@@ -38,6 +51,7 @@ public struct LayoutStroke: Equatable {
 
 public final class LayoutTable {
     private var sources: [LayoutLanguage: TISInputSource] = [:]
+    private var sourceIDs: [LayoutLanguage: String] = [:]
     private var reverse: [LayoutLanguage: [String: LayoutStroke]] = [:]
     private var characters: [LayoutLanguage: [LayoutStrokeKey: String]] = [:]
     private struct LayoutStrokeKey: Hashable { let code: UInt16; let shift: Bool; var capsLock = false }
@@ -50,6 +64,7 @@ public final class LayoutTable {
                 throw NSError(domain: "LayoutModule", code: 1, userInfo: [NSLocalizedDescriptionKey: "Нет раскладки \(sourceID)"])
             }
             sources[language] = source
+            sourceIDs[language] = sourceID
             let data = Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue()
             let layout = UnsafeRawPointer(CFDataGetBytePtr(data)).assumingMemoryBound(to: UCKeyboardLayout.self)
             for code in UInt16(0)..<128 {
@@ -74,6 +89,7 @@ public final class LayoutTable {
             }
         }
     }
+    public func sourceID(for language: LayoutLanguage) -> String? { sourceIDs[language] }
     public func string(_ strokes: [LayoutStroke], in language: LayoutLanguage) -> String {
         strokes.map { $0.keepsQuote ? "\"" : (characters[language]?[LayoutStrokeKey(code: $0.code, shift: $0.shift, capsLock: $0.capsLock)] ?? "") }.joined()
     }
@@ -152,7 +168,7 @@ public final class LayoutTable {
     }
     private static func systemCurrent() -> LayoutLanguage? {
         guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
-        return LayoutLanguage(rawValue: Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String)
+        return LayoutLanguage(sourceID: Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String)
     }
     public func prepareSelection(_ language: LayoutLanguage) -> (() -> Bool)? {
         guard Thread.isMainThread, let source = sources[language] else { return nil }
