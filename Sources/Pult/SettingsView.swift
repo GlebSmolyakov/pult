@@ -422,6 +422,7 @@ public struct SettingsPermissionState {
         self.settings = settings
         super.init(height: 300)
         let recorder = settingsRecorder(settings.screenshotHotkey) { settings.screenshotHotkey = $0; return settings.screenshotHotkey }
+        let videoRecorder = settingsRecorder(settings.videoHotkey) { settings.videoHotkey = $0; return settings.videoHotkey }
         let folder = NSStackView(views: [NSTextField(labelWithString: "~/Screenshots"), NSButton(title: "Показать в Finder", target: self, action: #selector(showFolder))])
         let slider = NSSlider(value: settings.screenshotDimLevel, minValue: 0, maxValue: 0.9, target: self, action: #selector(dimChanged(_:)))
         slider.widthAnchor.constraint(equalToConstant: 220).isActive = true
@@ -430,6 +431,7 @@ public struct SettingsPermissionState {
         percent.font = .systemFont(ofSize: 13)
         percent.widthAnchor.constraint(equalToConstant: 48).isActive = true
         group("Снимок области", rows: [("Сочетание", recorder), ("Папка сохранения", folder)])
+        group("Запись видео", rows: [("Сочетание", videoRecorder)])
         group("Редактор", rows: [("Затемнение экрана", NSStackView(views: [slider, percent])), ("Сохранить", settingsNote("⌃S — сохранить PNG и закрыть")), ("Скопировать", settingsNote("⌃C — скопировать и закрыть"))])
     }
     required init?(coder: NSCoder) { fatalError() }

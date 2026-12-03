@@ -49,6 +49,7 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
     private let shutdown: HistoryShutdown
     private var historyRegistration: UUID?
     private var screenshotRegistration: UUID?
+    private var fileRegistration: UUID?
     private var activationObserver: NSObjectProtocol?
     private var currentSource: String?
     private var previousSource: String?
@@ -80,7 +81,16 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
                 if let source, self.settings.excludedBundleIDs.contains(source) {
                     self.quiet.record(count)
                 }
-                return self.poll(forced: true, screenshotSource: source, screenshotCount: count, screenshotPNG: png, ownedScreenshot: owned, operation: operation)
+                return self.poll(forced: true, captureSource: source, captureCount: count, screenshotPNG: png, ownedScreenshot: owned, operation: operation)
+            }
+        }
+        fileRegistration = historyHook.registerOwnedFile { [weak self] source, count, url, operation in
+            MainActor.assumeIsolated {
+                guard let self, !self.stopped, url.isFileURL else { return false }
+                if let source, self.settings.excludedBundleIDs.contains(source) {
+                    self.quiet.record(count)
+                }
+                return self.poll(forced: true, captureSource: source, captureCount: count, ownedFileURL: url, operation: operation)
             }
         }
     }
@@ -110,6 +120,7 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
         workActive.withLock { $0 = false }
         if let historyRegistration { historyHook.unregister(historyRegistration) }
         if let screenshotRegistration { historyHook.unregister(screenshotRegistration) }
+        if let fileRegistration { historyHook.unregister(fileRegistration) }
         historyRegistration = nil
         timer?.invalidate()
         timer = nil
@@ -120,29 +131,34 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
     deinit {
         if let historyRegistration { historyHook.unregister(historyRegistration) }
         if let screenshotRegistration { historyHook.unregister(screenshotRegistration) }
+        if let fileRegistration { historyHook.unregister(fileRegistration) }
         if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
     }
 
     public func poll() { poll(forced: false) }
 
-    @discardableResult private func poll(forced: Bool, screenshotSource: String? = nil, screenshotCount: Int? = nil, screenshotPNG: Data? = nil, ownedScreenshot: Bool = false, operation: UUID? = nil, completion: @escaping () -> Void = {}) -> Bool {
+    @discardableResult private func poll(forced: Bool, captureSource: String? = nil, captureCount: Int? = nil, screenshotPNG: Data? = nil, ownedScreenshot: Bool = false, ownedFileURL: URL? = nil, operation: UUID? = nil, completion: @escaping () -> Void = {}) -> Bool {
         guard (!pending || forced), !stopped, shutdown.accepts(continuing: operation) else { completion(); return false }
         let count = board.count
-        guard screenshotCount == nil || screenshotCount == count else { completion(); return false }
-        let isScreenshot = screenshotPNG != nil
-        let changed = readState.observe(count, quiet: quiet) || isScreenshot
+        guard captureCount == nil || captureCount == count else { completion(); return false }
+        let isCapture = screenshotPNG != nil || ownedFileURL != nil
+        let ownedCapture = ownedScreenshot || ownedFileURL != nil
+        let changed = readState.observe(count, quiet: quiet) || isCapture
         let due = now() - lastPrune >= 1
         guard changed || due else { completion(); return false }
-        let source = isScreenshot ? screenshotSource : source()
+        let source = isCapture ? captureSource : source()
         let candidate: ClipboardReadCandidate?
         if changed && !settings.recordingPaused && !quiet.shouldSkip(count) {
             if ownedScreenshot, let screenshotPNG {
                 candidate = ClipboardReadCandidate(types: [["public.png"]], boardTypes: ["public.png"]) { _, _ in screenshotPNG }
+            } else if let ownedFileURL {
+                let data = Data(ownedFileURL.absoluteString.utf8)
+                candidate = ClipboardReadCandidate(types: [["public.file-url"]], boardTypes: ["public.file-url"]) { _, _ in data }
             } else { candidate = board.candidate() }
         } else { candidate = nil }
         let types = candidate?.types ?? []
         let skip = skipReason(types: Set(types.flatMap { $0 }).union(candidate?.boardTypes ?? []), sourceBundleID: source, excluded: Set(settings.excludedBundleIDs))
-        let sourceSkip = isScreenshot ? nil : copySourceSkipReason(current: source, previous: previousSource, switchedAt: switchedAt, now: now(), excluded: Set(settings.excludedBundleIDs))
+        let sourceSkip = isCapture ? nil : copySourceSkipReason(current: source, previous: previousSource, switchedAt: switchedAt, now: now(), excluded: Set(settings.excludedBundleIDs))
         let canRead = !types.isEmpty && skip == nil && sourceSkip == nil
         let deferredAtPoll = changed && candidate == nil && !settings.recordingPaused
         let maxBytes = settings.maxClipMegabytes * 1024 * 1024
@@ -160,18 +176,18 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
             let isActive = { workActive.withLock { $0 } }
             guard isActive() else { return (false, nil, false) }
             var storedID: Int64?
-            var deferred = deferredAtPoll || (!ownedScreenshot && quiet.shouldSkip(count))
-            if canRead, ownedScreenshot || board.count == count {
-                deferred = deferred || (!ownedScreenshot && quiet.shouldSkip(count))
+            var deferred = deferredAtPoll || (!ownedCapture && quiet.shouldSkip(count))
+            if canRead, ownedCapture || board.count == count {
+                deferred = deferred || (!ownedCapture && quiet.shouldSkip(count))
                 if !deferred {
                     do {
                         let snapshot = try readSnapshot(types: types, sourceBundleID: source, maxBytes: maxBytes) { index, type in
                             guard isActive() else { return nil }
                             return candidate?.read(index, type)
                         }
-                        deferred = !ownedScreenshot && quiet.shouldSkip(count)
+                        deferred = !ownedCapture && quiet.shouldSkip(count)
                         let expected = screenshotPNG.map { Snapshot(items: [SnapshotItem(reps: [Representation(type: "public.png", data: $0)])], sourceBundleID: source) }
-                        if isActive(), (ownedScreenshot || board.count == count), !deferred, expected == nil || expected == snapshot, let clip = classify(snapshot) {
+                        if isActive(), (ownedCapture || board.count == count), !deferred, expected == nil || expected == snapshot, let clip = classify(snapshot) {
                             storedID = try store.upsert(clip, source: source, now: timestamp)
                         }
                     } catch let reason as SkipReason {
@@ -179,7 +195,7 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
                     }
                 }
             }
-            deferred = deferred || (!ownedScreenshot && quiet.shouldSkip(count))
+            deferred = deferred || (!ownedCapture && quiet.shouldSkip(count))
             let wasDeferred = deferred
             guard isActive() else { return (false, nil, false) }
             let removed = try store.prune(now: timestamp, retentionDays: retention, maxItems: maxItems, maxBytes: maxHistoryBytes)
@@ -195,7 +211,7 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
             switch result {
             case .success(let (deferred, records, stored)):
                 recorded = stored
-                if stored && !isScreenshot { self.brathEvents.send(.copied) }
+                if stored && !isCapture { self.brathEvents.send(.copied) }
                 if changed { self.readState.complete(count, deferred: deferred) }
                 if let records, self.pollID == id { model?.records = records }
             case .failure:

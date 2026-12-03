@@ -37,7 +37,22 @@ func makeStore() throws -> ClipStore {
     try ClipStore(path: ":memory:", cipher: HistoryCipher(key: Data(repeating: 7, count: 32)))
 }
 
+@MainActor let videoSuites: [(String, @MainActor () throws -> Void)] = [
+    ("video", videoChecks),
+    ("space hold", spaceHoldChecks),
+    ("voice aura", voiceAuraChecks),
+    ("video settings", videoSettingsChecks),
+    ("video history", videoHistoryChecks),
+]
+
 MainActor.assumeIsolated {
+    if CommandLine.arguments.dropFirst().first == "--video-checks" {
+        for (name, body) in videoSuites {
+            do { try body() } catch { check(false, "\(name): \(error)") }
+        }
+        print("\(checkCount) проверок, \(failureCount) упало")
+        exit(failureCount == 0 ? 0 : 1)
+    }
     if CommandLine.arguments.dropFirst().first == "--layout-case-cycle-checks" {
         do { try layoutCaseCycleChecks(table: LayoutTable()) }
         catch { check(false, "Case cycle: \(error)") }
@@ -80,7 +95,7 @@ MainActor.assumeIsolated {
         do { try layoutLetterBenchmark(CommandLine.arguments[2]); exit(0) }
         catch { print("layout benchmark: \(error)"); exit(1) }
     }
-    let tests: [(String, () throws -> Void)] = [
+    let tests: [(String, @MainActor () throws -> Void)] = [
         ("module toggles", moduleToggleChecks),
         ("Запуск и завершение Brath", brathLauncherChecks),
         ("Программа и выглядывание Brath", brathDirectorChecks),
@@ -131,7 +146,7 @@ MainActor.assumeIsolated {
         ("busy migration cleanup", busyMigrationCleanup),
         ("encryption context and wrong key", encryptionContextAndWrongKey)
     ]
-    for (name, body) in tests {
+    for (name, body) in tests + videoSuites {
         do { try body() }
         catch { check(false, "\(name): unexpected error") }
     }

@@ -1,2 +1,3 @@
 "CFBundleDisplayName" = "Хомяк";
 "CFBundleName" = "Хомяк";
+"NSMicrophoneUsageDescription" = "Хомяк записывает голос в видео, только когда вы включили микрофон";

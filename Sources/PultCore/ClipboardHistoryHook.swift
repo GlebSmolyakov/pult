@@ -7,6 +7,8 @@ public final class ClipboardHistoryHook: @unchecked Sendable {
     private var handler: ((@escaping () -> Void) -> Void)?
     private var screenshotRegistration: UUID?
     private var screenshotHandler: ((String?, Int, Data, Bool, UUID?) -> Bool)?
+    private var fileRegistration: UUID?
+    private var fileHandler: ((String?, Int, URL, UUID?) -> Bool)?
 
     public init() {}
 
@@ -31,6 +33,10 @@ public final class ClipboardHistoryHook: @unchecked Sendable {
         if screenshotRegistration == id {
             screenshotRegistration = nil
             screenshotHandler = nil
+        }
+        if fileRegistration == id {
+            fileRegistration = nil
+            fileHandler = nil
         }
         guard registration == id else { return }
         registration = nil
@@ -62,6 +68,21 @@ public final class ClipboardHistoryHook: @unchecked Sendable {
         let handler = screenshotHandler
         lock.unlock()
         return handler?(sourceBundleID, changeCount, png, owned, operation) ?? false
+    }
+
+    public func registerOwnedFile(_ handler: @escaping (String?, Int, URL, UUID?) -> Bool) -> UUID {
+        lock.lock(); defer { lock.unlock() }
+        let id = UUID()
+        fileRegistration = id
+        fileHandler = handler
+        return id
+    }
+
+    public func captureFile(sourceBundleID: String?, changeCount: Int, url: URL, operation: UUID? = nil) -> Bool {
+        lock.lock()
+        let handler = fileHandler
+        lock.unlock()
+        return handler?(sourceBundleID, changeCount, url, operation) ?? false
     }
 
     public func captureCurrent(completion: @escaping () -> Void = {}) {

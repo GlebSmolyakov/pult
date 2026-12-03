@@ -79,7 +79,7 @@ func hotkeyConflictChecks() throws {
     check(settings.layoutCaseHotkey == layoutCase)
     settings.clipboardHotkey = layoutCase
     check(settings.clipboardHotkey == history)
-    let free = KeyCombo(keyCode: UInt32(kVK_ANSI_7), carbonModifiers: UInt32(shiftKey | cmdKey))
+    let free = KeyCombo(keyCode: UInt32(kVK_ANSI_9), carbonModifiers: UInt32(shiftKey | cmdKey))
     settings.screenshotHotkey = free
     check(settings.screenshotHotkey == free)
     check(settings.hotkeyOwner(of: free, excluding: "") == "Снимок области")

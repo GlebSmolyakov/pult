@@ -93,7 +93,7 @@ public final class PultSettings: ObservableObject {
     }
 
     public func hotkeyOwner(of combo: KeyCombo, excluding key: String) -> String? {
-        let owners: [(String, String, KeyCombo)] = [("clipboardHotkey", "Окно истории", clipboardHotkey), ("screenshotHotkey", "Снимок области", screenshotHotkey), ("layoutCaseHotkey", "Смена регистра", layoutCaseHotkey)]
+        let owners: [(String, String, KeyCombo)] = [("clipboardHotkey", "Окно истории", clipboardHotkey), ("screenshotHotkey", "Снимок области", screenshotHotkey), ("videoHotkey", "Запись видео", videoHotkey), ("layoutCaseHotkey", "Смена регистра", layoutCaseHotkey)]
         return owners.first { $0.0 != key && $0.2 == combo }?.1
     }
 
@@ -114,6 +114,17 @@ public final class PultSettings: ObservableObject {
         set {
             guard newValue != screenshotHotkey, hotkeyOwner(of: newValue, excluding: "screenshotHotkey") == nil, let data = try? JSONEncoder().encode(newValue) else { return }
             set(data, key: "screenshotHotkey")
+        }
+    }
+
+    public var videoHotkey: KeyCombo {
+        get {
+            if let data = defaults.data(forKey: "videoHotkey"), let combo = try? JSONDecoder().decode(KeyCombo.self, from: data) { return combo }
+            return KeyCombo(keyCode: UInt32(kVK_ANSI_7), carbonModifiers: UInt32(shiftKey | cmdKey))
+        }
+        set {
+            guard newValue != videoHotkey, hotkeyOwner(of: newValue, excluding: "videoHotkey") == nil, let data = try? JSONEncoder().encode(newValue) else { return }
+            set(data, key: "videoHotkey")
         }
     }
 

@@ -27,6 +27,8 @@ mkdir -p "$BRATH/Contents/MacOS"
 cp "$BIN/Brath" "$BRATH/Contents/MacOS/Brath"
 cp "$ROOT/Resources/Brath-Info.plist" "$BRATH/Contents/Info.plist"
 mkdir -p "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/Resources/ThirdParty"
+cp "$ROOT/Resources/ThirdParty/LiveKit-Aura-NOTICE.txt" "$APP/Contents/Resources/ThirdParty/LiveKit-Aura-NOTICE.txt"
 for LANGUAGE in ru en; do
   cp -R "$ROOT/Resources/$LANGUAGE.lproj" "$APP/Contents/Resources/"
   cp -R "$ROOT/Resources/$LANGUAGE.lproj" "$HELPER/Contents/Resources/"

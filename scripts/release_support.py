@@ -38,6 +38,8 @@ def check_files(app):
     expected.update({key: "directory" for key in ["Contents/Helpers/Brath.app", brath, brath + "/MacOS", brath + "/_CodeSignature"]})
     expected.update({key: "file" for key in [brath + "/MacOS/Brath", brath + "/Info.plist", brath + "/_CodeSignature/CodeResources"]})
     expected["Contents/Resources"] = "directory"
+    expected["Contents/Resources/ThirdParty"] = "directory"
+    expected["Contents/Resources/ThirdParty/LiveKit-Aura-NOTICE.txt"] = "file"
     for resources in ["Contents/Resources", helper + "/Resources"]:
         for language in ["ru", "en"]:
             expected[f"{resources}/{language}.lproj"] = "directory"
@@ -114,6 +116,12 @@ def check_security(app):
     rights = plistlib.loads(command_output(["/usr/bin/codesign", "-d", "--entitlements", ":-", str(main)]))
     if rights != read_plist(ROOT / "Resources/Pult.entitlements"):
         raise ValueError("Права Хомяка отличаются от исходной песочницы")
+    for key in ["com.apple.security.device.microphone", "com.apple.security.device.audio-input"]:
+        if rights.get(key) is not True:
+            raise ValueError("Нет права на микрофон: " + key)
+    description = read_plist(app / "Contents/Info.plist").get("NSMicrophoneUsageDescription")
+    if not isinstance(description, str) or not description.strip():
+        raise ValueError("Нет описания доступа к микрофону")
     for key in ["com.apple.security.cs.disable-library-validation", "com.apple.security.network.client", "com.apple.security.temporary-exception.mach-lookup.global-name"]:
         if rights.get(key):
             raise ValueError("Запрещённые права Хомяка: " + key)
