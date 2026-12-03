@@ -34,12 +34,6 @@ private extension ShotHandle {
     override func draw(_ dirtyRect: NSRect) { editor?.draw(dirtyRect) }
 }
 
-@MainActor private final class ShotToolbarPanel: NSVisualEffectView {
-    override func mouseDown(with event: NSEvent) {}
-    override func mouseDragged(with event: NSEvent) {}
-    override func mouseUp(with event: NSEvent) {}
-}
-
 @MainActor public final class ShotEditorView: NSView, NSTextFieldDelegate {
     public let source: CGImage
     public let scale: CGFloat

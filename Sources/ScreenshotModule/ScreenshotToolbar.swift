@@ -92,18 +92,29 @@ import AppKit
         }
         let foreground = !isEnabled ? ShotToolbarStyle.disabledForeground : primary || selected ? .white : NSColor.labelColor
         if let image {
-            let iconRect = CGRect(x: bounds.midX - 8, y: bounds.midY - 8, width: 16, height: 16)
+            let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: foreground]
+            let titleSize = (title as NSString).size(withAttributes: attributes)
+            let showsTitle = imagePosition == .imageLeading
+            let contentWidth = showsTitle ? 16 + 6 + titleSize.width : 16
+            let iconRect = CGRect(x: bounds.midX - contentWidth / 2, y: bounds.midY - 8, width: 16, height: 16)
             guard let context = NSGraphicsContext.current?.cgContext else { return }
             context.beginTransparencyLayer(auxiliaryInfo: nil)
             image.draw(in: iconRect)
             foreground.setFill(); iconRect.fill(using: .sourceIn)
             context.endTransparencyLayer()
+            if showsTitle { (title as NSString).draw(at: CGPoint(x: iconRect.maxX + 6, y: bounds.midY - titleSize.height / 2), withAttributes: attributes) }
         } else {
             let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: foreground]
             let size = (title as NSString).size(withAttributes: attributes)
             (title as NSString).draw(at: CGPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2), withAttributes: attributes)
         }
     }
+}
+
+@MainActor final class ShotToolbarPanel: NSVisualEffectView {
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseDragged(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {}
 }
 
 @MainActor final class ShotWidthControl: NSSegmentedControl {

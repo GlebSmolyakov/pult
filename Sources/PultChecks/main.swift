@@ -44,6 +44,8 @@ func makeStore() throws -> ClipStore {
     ("voice aura", voiceAuraChecks),
     ("video settings", videoSettingsChecks),
     ("video history", videoHistoryChecks),
+    ("video recorder", videoRecorderChecks),
+    ("video selection", videoSelectionChecks),
 ]
 
 MainActor.assumeIsolated {
