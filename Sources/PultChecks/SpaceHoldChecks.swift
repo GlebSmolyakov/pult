@@ -136,6 +136,15 @@ func spaceHoldChecks() {
     expectEqual(mic, [true, false])
 
     center.arm { mic.append($0) }
+    _ = center.handle(down, at: 1.5)
+    center.disarm()
+    let afterDisarm = center.handle(.keyDown(code: 0, flags: [], autorepeat: false), at: 1.6)
+    expectEqual(afterDisarm.current, .pass)
+    expectEqual(afterDisarm.replayHeldSpaceFirst, true)
+    expectEqual(center.deadline, nil)
+    expectEqual(center.timerFired(at: 1.75), .none)
+
+    center.arm { mic.append($0) }
     _ = center.handle(down, at: 2)
     expectEqual(center.reset().replayHeldSpaceFirst, true)
     check(center.isArmed)

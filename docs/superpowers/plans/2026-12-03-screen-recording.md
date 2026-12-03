@@ -184,7 +184,8 @@ public final class SpaceHoldCenter: @unchecked Sendable {
 
 | Фаза | Вход | Новая фаза | Решение |
 |---|---|---|---|
-| любая, `armed == false` | любой | idle | pass |
+| pending, `armed == false` | любой | idle | pass + replayHeldSpaceFirst |
+| прочая, `armed == false` | любой | idle | pass |
 | idle | голый пробел вниз, не автоповтор | pending(t) | swallow |
 | idle | прочее | idle | pass |
 | pending | пробел вниз, автоповтор | pending | swallow |

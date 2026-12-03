@@ -41,8 +41,9 @@ public struct SpaceHoldGate: Sendable {
         let pass = SpaceHoldDecision(current: .pass, replayHeldSpaceFirst: false, microphone: nil)
         let swallow = SpaceHoldDecision(current: .swallow, replayHeldSpaceFirst: false, microphone: nil)
         guard armed else {
+            let wasPending = deadline != nil
             phase = .idle
-            return pass
+            return SpaceHoldDecision(current: .pass, replayHeldSpaceFirst: wasPending, microphone: nil)
         }
         switch phase {
         case .idle:
