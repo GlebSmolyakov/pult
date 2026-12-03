@@ -44,6 +44,7 @@ public final class LayoutModule {
     private var dictionaries: [LayoutLanguage: String] = [:]
     private var failure: String?
     private var hotkeyOK = false
+    private var caseHotkey = KeyCombo(keyCode: 6, carbonModifiers: UInt32(controlKey | optionKey))
     private var selection: LayoutSelection?
     private lazy var selectionPasteboard = SystemLayoutPasteboard()
     private var selectionGate = LayoutSelectionGate()
@@ -79,7 +80,7 @@ public final class LayoutModule {
         lock.stateIsActive = { [weak self] in self?.hasMouseState ?? false }
     }
     private var hasMouseState: Bool {
-        inputContext || state.mixedLayout || !state.strokes.isEmpty || state.overflowed || !state.word.strokes.isEmpty || state.word.blocked || state.word.undo != nil || busy || selection != nil || manualApplying || retainedQueue.isPending || activationGate.waiting
+        inputContext || state.hasCaseCycle || state.mixedLayout || !state.strokes.isEmpty || state.overflowed || !state.word.strokes.isEmpty || state.word.blocked || state.word.undo != nil || busy || selection != nil || manualApplying || retainedQueue.isPending || activationGate.waiting
     }
     public var status: String? {
         lock.lock(); defer { lock.unlock() }
@@ -176,12 +177,13 @@ public final class LayoutModule {
     public func retryHotkey() { if !hotkeyOK && !recording { refreshHotkey() } }
     public func refreshHotkey() {
         guard settings.layoutEnabled, !stopped, !recording else { return }
-        hotkeyOK = hotkeys.register(id: "layout.case", combo: settings.layoutCaseHotkey) { [weak self] in
+        let combo = settings.layoutCaseHotkey
+        lock.lock(); caseHotkey = combo; lock.unlock()
+        hotkeyOK = hotkeys.register(id: "layout.case", combo: combo) { [weak self] in
             guard let self else { return }
             self.lock.lock(); defer { self.lock.unlock() }
             guard !self.busy, !self.recording, !IsSecureEventInputEnabled(), LayoutCurrentSource.shared.value != nil else { return }
-            self.invalidate(resetReason: .caseHotkey)
-            self.beginSelection(changeCase: true)
+            self.changeCase()
         }
         onStatusChange?()
     }
@@ -420,6 +422,7 @@ public final class LayoutModule {
         option.cancel()
         guard type == .keyDown else { invalidate(); return true }
         let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+        if hotkeyOK, LayoutCaseShortcut.matches(code: code, flags: flags, combo: caseHotkey) { return true }
         let stroke = LayoutStroke(code, flags: flags).preservingQuote(table: table, language: language, enabled: keepQuotes, literal: literal)
         if flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty, state.maySubstitute(stroke) {
             learning.cancel()
@@ -682,6 +685,7 @@ public final class LayoutModule {
         }
     }
     private func manual(language: LayoutLanguage) {
+        state.resetCaseCycle()
         guard !tapShutdown.isRequested else { return }
         let bundleID = LayoutFrontmost.shared.bundleID
         guard let table else { learning.cancel(); LayoutDiagnostics.emitOutcome(.toggleFailedLayout, counts: LayoutReplayCounts(), bundleID: bundleID); return }
@@ -728,6 +732,48 @@ public final class LayoutModule {
                 self.diagnostics.reset(.correction)
             } else { self.learning.cancel(); self.state.reset(reason: .correction); self.diagnostics.reset(.correction) }
             self.finishPending(retyping: failure == nil ? replacement.target : nil, source: language, closing: replacement.tail + (replacement.trailingSpace ? [LayoutReplayStroke(LayoutStroke(49))] : []))
+        }
+    }
+    private func changeCase() {
+        guard !tapShutdown.isRequested, let language = LayoutCurrentSource.shared.value, let table else { return }
+        let pid = LayoutFrontmost.currentPID
+        if currentPID != pid || currentLanguage != language {
+            invalidate(reason: currentPID != pid ? .appSwitch : .layoutSwitch)
+            currentPID = pid
+            currentLanguage = language
+        }
+        learning.cancel()
+        guard let change = state.nextCaseChange(current: language, table: table) else {
+            invalidate(resetReason: .caseHotkey)
+            beginSelection(changeCase: true)
+            return
+        }
+        armWatchdog()
+        let operation = eventQueue.begin(target: target)
+        let token = generation
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); defer { self.lock.unlock() }
+            guard self.pending, operation == self.operation, token == self.generation else { return }
+            guard self.replayFailure(token: token, pid: pid, language: language) == nil else {
+                self.invalidate(resetReason: .caseHotkey)
+                return
+            }
+            self.manualApplying = true
+            let success = self.lock.unlocked {
+                change.perform { code, text in
+                    self.lock.lock(); defer { self.lock.unlock() }
+                    guard self.manualApplying, self.pending, operation == self.operation,
+                          self.replayFailure(token: token, pid: pid, language: language) == nil else { return false }
+                    return self.send(code, text: text, pid: pid)
+                }
+            }
+            guard operation == self.operation, token == self.generation else { return }
+            self.manualApplying = false
+            if success, self.replayFailure(token: token, pid: pid, language: language) == nil {
+                self.state.caseCompleted(change, current: language, table: table)
+            } else { self.state.reset(reason: .caseHotkey) }
+            self.finishPending()
         }
     }
     private func replace(_ replacement: LayoutReplacement, pid: Int32?, source: LayoutLanguage, counts: inout LayoutReplayCounts) -> LayoutReplayFailure? {
@@ -782,6 +828,7 @@ public final class LayoutModule {
             self.selection = transaction
             self.lock.unlock()
             var outputLanguage: LayoutLanguage?
+            var caseChange: LayoutCaseChange?
             transaction.run(valid: { [weak self] in
                 guard let self else { return false }
                 self.lock.lock(); defer { self.lock.unlock() }
@@ -792,14 +839,21 @@ public final class LayoutModule {
                 guard !self.stopped, token == self.generation, !IsSecureEventInputEnabled(), LayoutFrontmost.authorize(pid), LayoutCurrentSource.shared.value == language else { return false }
                 return self.send(code, flags: .maskCommand, pid: pid)
             }, transform: { text in
-                if changeCase { return LayoutDecision.invertedCase(text) }
+                if changeCase {
+                    self.lock.lock(); defer { self.lock.unlock() }
+                    let change = self.state.selectionCaseChange(text)
+                    caseChange = change
+                    return change.text
+                }
                 let converted = table.convertSelection(text, keepQuotes: keepQuotes)
                 outputLanguage = converted.target
                 return converted.text
             }, pasted: { [weak self] in
-                guard let self, let outputLanguage, let language else { return }
+                guard let self, let language else { return }
                 self.lock.lock(); defer { self.lock.unlock() }
                 guard token == self.generation, !IsSecureEventInputEnabled(), LayoutFrontmost.authorize(pid) else { return }
+                if let caseChange { self.state.caseCompleted(caseChange, current: language, table: table) }
+                guard let outputLanguage else { return }
                 if LayoutCurrentSource.shared.value != outputLanguage {
                     _ = self.selectInputSource(outputLanguage, table: table, token: token, pid: pid, source: language, valid: { self.selectionGate.pending && self.selection === transaction })
                 }

@@ -46,6 +46,8 @@ public struct LayoutTypingState {
     private var terminatedContext: LayoutWordContext = .unknown
     private var lastKeyDown: LayoutStroke?
     private var manualTailUndo: LayoutReplacement?
+    private var caseCycle: LayoutCaseCycle?
+    public var hasCaseCycle: Bool { caseCycle != nil }
     public private(set) var wordDiagnosticReported = false
     private let report: (LayoutEmptyWordReason) -> Void
     public init(report: @escaping (LayoutEmptyWordReason) -> Void = LayoutDiagnostics.emitReset) { self.report = report }
@@ -109,6 +111,7 @@ public struct LayoutTypingState {
     }
     public func maySubstitute(_ next: LayoutStroke) -> Bool { Self.maySubstitute(strokes.last, next) }
     @discardableResult public mutating func keyDown(_ stroke: LayoutStroke, letter: Bool, neutral: Bool = false, text: Bool = true, boundary: Bool = false, literal: String? = nil, language: LayoutLanguage? = nil, contextLetter: Bool? = nil) -> [LayoutStroke]? {
+        caseCycle = nil
         manualTailUndo = nil
         if earlyClosed && !boundary && ![49, 36, 48].contains(stroke.code) { earlyPrefix = nil; earlyClosed = false }
         lastKeyDown = stroke
@@ -176,6 +179,7 @@ public struct LayoutTypingState {
         literals.append(literal)
     }
     public mutating func reset(reason: LayoutEmptyWordReason = .invalidated) {
+        caseCycle = nil
         manualTailUndo = nil
         earlyPrefix = nil
         earlyClosed = false
@@ -199,6 +203,7 @@ public struct LayoutTypingState {
         return LayoutSourceChangeDiagnostic(origin: origin, midWord: midWord)
     }
     public mutating func untrackedKeyDown(_ code: UInt16, flags: CGEventFlags, boundary: Bool = false, text: Bool = true) -> Bool {
+        caseCycle = nil
         manualTailUndo = nil
         if !flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty || [53, 123, 124, 125, 126, 115, 119, 116, 121, 117].contains(code) {
             reset(reason: !flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskSecondaryFn]).isEmpty ? Self.modifierReason(flags) : Self.keyReason(code))
@@ -411,6 +416,7 @@ public struct LayoutTypingState {
         return LearningInput(word: word, tokenLength: token.count, closed: replacement.trailingSpace || !replacement.tail.isEmpty, separated: replacement.trailingSpace || replacement.tail.contains { [49, 36, 48].contains($0.stroke.code) })
     }
     public mutating func manualCompleted(_ replacement: LayoutReplacement, table: LayoutTable, keepQuotes: Bool = true) {
+        caseCycle = nil
         earlyPrefix = nil
         earlyClosed = false
         if let text = replacement.replacementText {
@@ -450,6 +456,43 @@ public struct LayoutTypingState {
             updateBoundaries(replacement.tail, start: start + replacement.word.count, contextStart: contextStart + replacement.word.count, target: replacement.target, table: table)
         }
         word.reset()
+    }
+    public mutating func resetCaseCycle() { caseCycle = nil }
+    public func nextCaseChange(current: LayoutLanguage, table: LayoutTable) -> LayoutCaseChange? {
+        if let caseCycle { return caseCycle.next() }
+        guard !overflowed, !mixedLayout, !contextCompacted, !strokes.isEmpty else { return nil }
+        func text(at index: Int) -> String { literals[index] ?? table.string([strokes[index]], in: current) }
+        func isWord(_ text: String) -> Bool {
+            !text.isEmpty && text.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) || CharacterSet.decimalDigits.contains($0) }
+        }
+        var end = strokes.count
+        var tail = ""
+        if !isWord(text(at: end - 1)) {
+            let boundary = text(at: end - 1)
+            guard boundary.count == 1, boundary == " " || boundary.unicodeScalars.allSatisfy({
+                CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0)
+            }) else { return nil }
+            tail = boundary
+            end -= 1
+        }
+        var start = end
+        while start > 0 && isWord(text(at: start - 1)) { start -= 1 }
+        guard start < end, end - start <= 64 else { return nil }
+        let word = (start..<end).map { text(at: $0) }.joined()
+        guard word.contains(where: { $0.isLetter }) else { return nil }
+        return LayoutCaseCycle(text: word, tail: tail, trackedWord: true).next()
+    }
+    public func selectionCaseChange(_ text: String) -> LayoutCaseChange {
+        LayoutCaseCycle(text: text, trackedWord: false).next()
+    }
+    public mutating func caseCompleted(_ change: LayoutCaseChange, current: LayoutLanguage, table: LayoutTable) {
+        reset(reason: .caseHotkey)
+        if change.cycle.trackedWord, let keys = table.strokes(for: change.text + change.tail, in: current) {
+            for stroke in keys {
+                keyDown(stroke.code, flags: stroke.flags, table: table, language: current)
+            }
+        }
+        caseCycle = change.cycle
     }
     public var earlyWord: [LayoutStroke] {
         guard earlyPrefix == nil, !word.blocked, !mixedLayout, !overflowed, !word.strokes.isEmpty else { return [] }

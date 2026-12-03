@@ -38,6 +38,12 @@ func makeStore() throws -> ClipStore {
 }
 
 MainActor.assumeIsolated {
+    if CommandLine.arguments.dropFirst().first == "--layout-case-cycle-checks" {
+        do { try layoutCaseCycleChecks(table: LayoutTable()) }
+        catch { check(false, "Case cycle: \(error)") }
+        print("\(checkCount) проверок, \(failureCount) упало")
+        exit(failureCount == 0 ? 0 : 1)
+    }
     if CommandLine.arguments.dropFirst().first == "--layout-manual-tail-checks" {
         do { try layoutManualTailChecks(table: LayoutTable()) }
         catch { check(false, "Manual punctuation tail: \(error)") }
