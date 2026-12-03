@@ -367,12 +367,18 @@ public struct LayoutReplacement {
     public let target: LayoutLanguage
     public let trailingSpace: Bool
     public let tail: [LayoutReplayStroke]
+    public let replacementText: String?
     let translatesQuotes: Bool
-    public init(word: [LayoutStroke], target: LayoutLanguage, trailingSpace: Bool, tail: [LayoutReplayStroke] = [], translatesQuotes: Bool = false) {
+    public init(word: [LayoutStroke], target: LayoutLanguage, trailingSpace: Bool, tail: [LayoutReplayStroke] = [], translatesQuotes: Bool = false, replacementText: String? = nil) {
         self.word = word; self.target = target; self.trailingSpace = trailingSpace; self.tail = tail
         self.translatesQuotes = translatesQuotes
+        self.replacementText = replacementText
     }
     @discardableResult public func perform(table: LayoutTable, select: (LayoutLanguage) -> Bool, send: (LayoutStroke) -> Bool, sendText: (LayoutStroke, String) -> Bool = { _, _ in false }) -> Bool {
+        if let replacementText {
+            guard word.count == 1, tail.isEmpty, !trailingSpace, replacementText.count == 1 else { return false }
+            return send(LayoutStroke(51)) && sendText(word[0], replacementText)
+        }
         guard !word.isEmpty, word.count + tail.count <= 512, select(target) else { return false }
         for _ in 0..<(word.count + tail.count + (trailingSpace ? 1 : 0)) { if !send(LayoutStroke(51)) { return false } }
         for stroke in word { if !sendText(stroke, table.string([stroke], in: target)) { return false } }

@@ -685,8 +685,8 @@ public final class LayoutModule {
         guard !tapShutdown.isRequested else { return }
         let bundleID = LayoutFrontmost.shared.bundleID
         guard let table else { learning.cancel(); LayoutDiagnostics.emitOutcome(.toggleFailedLayout, counts: LayoutReplayCounts(), bundleID: bundleID); return }
-        guard let replacement = state.manualReplacement(current: language, table: table) else { learning.cancel(); LayoutDiagnostics.emit(.selection); beginSelection(changeCase: false); return }
-        let learningInput = state.learningInput(current: language, table: table)
+        guard let fallback = state.manualReplacement(current: language, table: table) else { learning.cancel(); LayoutDiagnostics.emit(.selection); beginSelection(changeCase: false); return }
+        let typing = state
         let keepQuotes = keepQuotes
         let excluded = excludedIDs.contains(bundleID ?? "")
         LayoutDiagnostics.emit(state.word.undo == nil && state.earlyPrefix == nil ? .toggle : .undo)
@@ -697,6 +697,9 @@ public final class LayoutModule {
         DispatchQueue.main.async { [weak self] in
             var counts = LayoutReplayCounts()
             guard let self else { LayoutDiagnostics.emitOutcome(.toggleFailedStale, counts: counts, bundleID: bundleID); return }
+            let manualKnown: ((String, LayoutLanguage) -> Bool)? = self.dictionaries[language] == nil ? nil : { self.known($0, language: $1) }
+            let replacement = typing.manualReplacement(current: language, table: table, vocabulary: self.settings.layoutVocabulary, known: manualKnown) ?? fallback
+            let learningInput = replacement.replacementText == nil ? typing.learningInput(current: language, table: table) : nil
             self.lock.lock(); defer { self.lock.unlock() }
             guard self.pending, operation == self.operation else {
                 LayoutDiagnostics.emitOutcome((self.replayFailure(token: token, pid: pid, language: language) ?? .stale).toggleEvent, counts: counts, bundleID: bundleID)

@@ -2,6 +2,7 @@ import Foundation
 import ClipboardModule
 import PultCore
 import Darwin
+import LayoutModule
 
 var checkCount = 0
 var failureCount = 0
@@ -37,6 +38,12 @@ func makeStore() throws -> ClipStore {
 }
 
 MainActor.assumeIsolated {
+    if CommandLine.arguments.dropFirst().first == "--layout-manual-tail-checks" {
+        do { try layoutManualTailChecks(table: LayoutTable()) }
+        catch { check(false, "Manual punctuation tail: \(error)") }
+        print("\(checkCount) проверок, \(failureCount) упало")
+        exit(failureCount == 0 ? 0 : 1)
+    }
     if CommandLine.arguments.dropFirst().first == "--module-toggle-checks" {
         do { try moduleToggleChecks() }
         catch { check(false, "Выключатели частей: \(error)") }
