@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import PultCore
+import BrathProtocol
 
 public final class LayoutModule {
     public static let eventTag: Int64 = 0x50554C544C4159
@@ -591,6 +592,7 @@ public final class LayoutModule {
         correction = nil
         LayoutDiagnostics.emit(failure?.correctionEvent ?? .applied)
         if replaced {
+            if !active.command { BrathEventSender.shared.send(.layoutFixed) }
             if active.early {
                 state.earlyCompleted(active.candidate.original, from: active.candidate.language, table: decisionTable)
                 learning.automatic(word: active.candidate.original, language: active.candidate.language, separated: false, early: true)

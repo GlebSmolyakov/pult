@@ -51,6 +51,12 @@ MainActor.assumeIsolated {
     }
     let tests: [(String, () throws -> Void)] = [
         ("Спрайты и форма Brath", brathArtChecks),
+        ("события Brath", brathEventChecks),
+        ("ограничение очереди Brath", brathEventBackpressureChecks),
+        ("точки событий Brath", brathEventIntegrationChecks),
+        ("отложенный снимок Brath", brathDelayedScreenshotChecks),
+        ("шкалы и реакции Brath", brathCoreChecks),
+        ("границы и сохранение Brath", brathCoreBoundaryChecks),
         ("main stalls and large copies", mainStallChecks),
         ("export ownership and history shutdown", exportOwnershipAndHistoryShutdownChecks),
         ("updates", updateChecks),

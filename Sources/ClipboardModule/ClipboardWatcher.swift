@@ -1,5 +1,6 @@
 @preconcurrency import AppKit
 import PultCore
+import BrathProtocol
 import os
 
 public struct ClipboardReadCandidate {
@@ -29,6 +30,7 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
 
 @MainActor public final class ClipboardWatcher {
     private let settings: PultSettings
+    private let brathEvents: BrathEventSender
     private let model: HistoryModel
     private var timer: Timer?
     private var readState: PasteboardReadState
@@ -53,8 +55,9 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
     public private(set) var stopped = false
     public var onFailure: (() -> Void)?
 
-    public init(settings: PultSettings, model: HistoryModel, board: ClipboardWatchPasteboard? = nil, quiet: QuietPasteboard = .shared, historyHook: ClipboardHistoryHook = .shared, shutdown: HistoryShutdown? = nil, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, wallNow: @escaping () -> Double = { Date().timeIntervalSince1970 }, source: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }, enqueue: ((@escaping () -> Void) -> Void)? = nil, deliver: @escaping (@escaping () -> Void) -> Void = { body in DispatchQueue.main.async { body() } }) {
+    public init(settings: PultSettings, model: HistoryModel, board: ClipboardWatchPasteboard? = nil, quiet: QuietPasteboard = .shared, historyHook: ClipboardHistoryHook = .shared, shutdown: HistoryShutdown? = nil, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, wallNow: @escaping () -> Double = { Date().timeIntervalSince1970 }, source: @escaping () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }, enqueue: ((@escaping () -> Void) -> Void)? = nil, deliver: @escaping (@escaping () -> Void) -> Void = { body in DispatchQueue.main.async { body() } }, brathEvents: BrathEventSender = .shared) {
         self.settings = settings; self.model = model
+        self.brathEvents = brathEvents
         let board = board ?? SystemClipboardWatchPasteboard()
         self.board = board; self.quiet = quiet; self.now = now; self.source = source
         self.enqueue = enqueue ?? { body in model.workQueue.async { body() } }
@@ -185,6 +188,7 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
             switch result {
             case .success(let (deferred, records, stored)):
                 recorded = stored
+                if stored && !isScreenshot { self.brathEvents.send(.copied) }
                 if changed { self.readState.complete(count, deferred: deferred) }
                 if let records, self.pollID == id { model?.records = records }
             case .failure:

@@ -1,5 +1,6 @@
 import Foundation
 import PultCore
+import BrathProtocol
 
 public struct ShotExportAttempt {
     public let data: Data?
@@ -43,6 +44,7 @@ public enum ShotActivationKind: String, Sendable {
     private var stableSince: TimeInterval?
     private var hasSelection = false
     private let notifications: NotificationCenter
+    private let brathEvents: BrathEventSender
     private var activityBegan = false
     private let prepare: () throws -> Data
     private let prepareWork: (() throws -> () throws -> Data)?
@@ -75,7 +77,7 @@ public enum ShotActivationKind: String, Sendable {
     public var onClose: ((Bool) -> Void)?
     public var onFailure: ((String) -> Void)?
     public var onFinishing: ((Bool) -> Void)?
-    public init(prepare: @escaping () throws -> Data = { throw ShotError.image }, prepareWork: (() throws -> () throws -> Data)? = nil, revision: @escaping () -> UUID? = { nil }, enqueue: ((@escaping () -> Void) -> Void)? = nil, shutdown: HistoryShutdown? = nil, copy: @escaping (Data, Bool) -> Bool, changeCount: @escaping () -> Int, contains: @escaping (Data) -> Bool, captureHistory: @escaping (Data, Int) -> Bool = { _, _ in true }, captureAcceptedHistory: ((Data, Int, UUID?) -> Bool)? = nil, notifications: NotificationCenter = .default) {
+    public init(prepare: @escaping () throws -> Data = { throw ShotError.image }, prepareWork: (() throws -> () throws -> Data)? = nil, revision: @escaping () -> UUID? = { nil }, enqueue: ((@escaping () -> Void) -> Void)? = nil, shutdown: HistoryShutdown? = nil, copy: @escaping (Data, Bool) -> Bool, changeCount: @escaping () -> Int, contains: @escaping (Data) -> Bool, captureHistory: @escaping (Data, Int) -> Bool = { _, _ in true }, captureAcceptedHistory: ((Data, Int, UUID?) -> Bool)? = nil, notifications: NotificationCenter = .default, brathEvents: BrathEventSender = .shared) {
         self.prepare = prepare; self.prepareWork = prepareWork; self.copy = copy
         self.revision = revision
         self.shutdown = shutdown ?? .shared
@@ -84,6 +86,7 @@ public enum ShotActivationKind: String, Sendable {
         self.changeCount = changeCount; self.contains = contains
         self.captureHistory = captureAcceptedHistory ?? { data, count, _ in captureHistory(data, count) }
         self.notifications = notifications
+        self.brathEvents = brathEvents
     }
     public func startCapture() -> UUID {
         if let captureID { return captureID }
@@ -156,6 +159,7 @@ public enum ShotActivationKind: String, Sendable {
             let written = copy(data, transient)
             let count = changeCount()
             let copied = written && contains(data) && changeCount() == count
+            if copied { brathEvents.send(.snapped) }
             if copied && !transient { _ = captureHistory(data, count, exportOperation) }
             attempt = ShotExportAttempt(data: data, copied: copied)
         case .failure: attempt = ShotExportAttempt(data: nil, copied: false)

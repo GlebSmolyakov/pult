@@ -7,6 +7,8 @@ let package = Package(
     products: [
         .library(name: "BrathArt", targets: ["BrathArt"]),
         .library(name: "PultCore", targets: ["PultCore"]),
+        .library(name: "BrathProtocol", targets: ["BrathProtocol"]),
+        .library(name: "BrathCore", targets: ["BrathCore"]),
         .library(name: "ClipboardModule", targets: ["ClipboardModule"]),
         .library(name: "ScreenshotModule", targets: ["ScreenshotModule"]),
         .executable(name: "Pult", targets: ["Pult"]),
@@ -17,15 +19,17 @@ let package = Package(
     targets: [
         .target(name: "BrathArt", linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("Metal")]),
         .target(name: "PultCore"),
+        .target(name: "BrathProtocol"),
+        .target(name: "BrathCore", dependencies: ["BrathProtocol"]),
         .target(name: "PultUpdateProtocol"),
         .target(name: "PultUpdates", dependencies: ["PultCore", "PultUpdateProtocol"]),
         .executableTarget(name: "PultUpdater", dependencies: ["PultUpdateProtocol", .product(name: "Sparkle", package: "Sparkle")], linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
-        .target(name: "ScreenshotModule", dependencies: ["PultCore"]),
-        .target(name: "LayoutModule", dependencies: ["PultCore"]),
-        .target(name: "ClipboardModule", dependencies: ["PultCore"], linkerSettings: [.linkedLibrary("sqlite3")]),
+        .target(name: "ScreenshotModule", dependencies: ["PultCore", "BrathProtocol"]),
+        .target(name: "LayoutModule", dependencies: ["PultCore", "BrathProtocol"]),
+        .target(name: "ClipboardModule", dependencies: ["PultCore", "BrathProtocol"], linkerSettings: [.linkedLibrary("sqlite3")]),
         .target(name: "PultSettingsUI", dependencies: ["PultCore", "ClipboardModule", "ScreenshotModule"], path: "Sources/Pult", exclude: ["AppDelegate.swift", "FrameRendering.swift", "main.swift"], sources: ["SettingsView.swift"]),
-        .executableTarget(name: "Pult", dependencies: ["PultCore", "ClipboardModule", "ScreenshotModule", "LayoutModule", "PultSettingsUI", "PultUpdates"], exclude: ["SettingsView.swift"]),
-        .executableTarget(name: "PultChecks", dependencies: ["ClipboardModule", "PultCore", "ScreenshotModule", "LayoutModule", "PultSettingsUI", "PultUpdates", "PultUpdateProtocol", "BrathArt"])
+        .executableTarget(name: "Pult", dependencies: ["PultCore", "ClipboardModule", "ScreenshotModule", "LayoutModule", "PultSettingsUI", "PultUpdates", "BrathProtocol"], exclude: ["SettingsView.swift"]),
+        .executableTarget(name: "PultChecks", dependencies: ["ClipboardModule", "PultCore", "ScreenshotModule", "LayoutModule", "PultSettingsUI", "PultUpdates", "PultUpdateProtocol", "BrathProtocol", "BrathCore", "BrathArt"])
     ],
     swiftLanguageModes: [.v5]
 )
