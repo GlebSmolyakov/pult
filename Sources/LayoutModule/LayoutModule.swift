@@ -91,7 +91,7 @@ public final class LayoutModule {
     public func start() {
         guard settings.layoutEnabled, !stopped else { return }
         settings.layoutVocabulary.importSeed()
-        do { table = try LayoutTable() } catch { failure = error.localizedDescription; diagnostics.updateInactive(.noTable); return }
+        do { table = try LayoutTable.enabled() } catch { failure = error.localizedDescription; diagnostics.updateInactive(.noTable); return }
         _ = LayoutTable.current()
         LayoutFrontmost.shared.update()
         let available = NSSpellChecker.shared.availableLanguages
@@ -161,12 +161,15 @@ public final class LayoutModule {
     }
     private func refreshSource() {
         let language = LayoutTable.sourceChanged()
+        let refreshedTable = try? LayoutTable.enabled()
         lock.lock(); defer { lock.unlock() }
-        if expectedSource != nil && language == expectedSource { expectedSource = nil; currentLanguage = language }
+        let changedTable = table?.sourceIDs != refreshedTable?.sourceIDs
+        table = refreshedTable
+        if expectedSource != nil && language == expectedSource && !changedTable { expectedSource = nil; currentLanguage = language }
         else {
             let awaitingOwnSource = expectedSource != nil
             expectedSource = nil
-            if awaitingOwnSource || language != currentLanguage { invalidate(reason: .layoutSwitch, sourceOrigin: .tis); currentLanguage = language }
+            if awaitingOwnSource || language != currentLanguage || changedTable { invalidate(reason: .layoutSwitch, sourceOrigin: .tis); currentLanguage = language }
         }
         updateInactive()
     }
@@ -186,8 +189,8 @@ public final class LayoutModule {
         let reason: LayoutLogEvent?
         if recording { reason = .recording }
         else if IsSecureEventInputEnabled() { reason = .secure }
-        else if table == nil { reason = .noTable }
         else if LayoutCurrentSource.shared.value == nil { reason = .unknownLayout }
+        else if table == nil { reason = .noTable }
         else if dictionaries.count != 2 { reason = .noDictionaries }
         else { reason = nil }
         diagnostics.updateInactive(reason)

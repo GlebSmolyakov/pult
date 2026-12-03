@@ -43,6 +43,12 @@ MainActor.assumeIsolated {
         print("\(checkCount) проверок, \(failureCount) упало")
         exit(failureCount == 0 ? 0 : 1)
     }
+    if CommandLine.arguments.dropFirst().first == "--installed-layout-checks" {
+        do { try layoutInstalledChecks() }
+        catch { check(false, "Раскладки: \(error)") }
+        print("\(checkCount) проверок, \(failureCount) упало")
+        exit(failureCount == 0 ? 0 : 1)
+    }
     if CommandLine.arguments.dropFirst().first == "--brath-launcher-checks" {
         do { try brathLauncherChecks() }
         catch { check(false, "Запуск Brath: \(error)") }
@@ -83,6 +89,7 @@ MainActor.assumeIsolated {
         ("copyless format and prune", copyLessFormatAndPruneChecks), ("copyless cleanup", copyLessCleanupChecks),
         ("copyless unknown layout", copyLessUnknownLayoutChecks), ("copyless pin collisions", copyLessPinCollisionChecks),
         ("screenshots", screenshotChecks), ("settings review", settingsReviewChecks),
+        ("установленные раскладки", layoutInstalledChecks),
         ("layout learning", layoutLearningChecks), ("layout", layoutChecks), ("layout selection", layoutSelectionChecks), ("layout queue", layoutQueueChecks), ("layout keyboard safety", layoutKeyboardSafetyChecks),
         ("round5 secret representations", round5SecretRepresentations), ("round5 secret duplicate", round5SecretDuplicate),
         ("round4 deletion paths", round4DeletionPaths), ("round4 busy deletion", round4BusyDeletion), ("round4 guards", round4Guards), ("round4 snapshots", round4Snapshots), ("round4 duplicates", round4Duplicates), ("round4 physical deletion", round4PhysicalDeletion),

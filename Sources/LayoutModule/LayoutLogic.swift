@@ -38,29 +38,25 @@ public struct LayoutStroke: Equatable {
 
 public final class LayoutTable {
     private var sources: [LayoutLanguage: TISInputSource] = [:]
+    public private(set) var sourceIDs: [LayoutLanguage: String] = [:]
     private var reverse: [LayoutLanguage: [String: LayoutStroke]] = [:]
     private var characters: [LayoutLanguage: [LayoutStrokeKey: String]] = [:]
     private struct LayoutStrokeKey: Hashable { let code: UInt16; let shift: Bool; var capsLock = false }
-    public init(russianSourceID: String = LayoutLanguage.russian.rawValue) throws {
+    public init(russianSourceID: String = LayoutLanguage.russian.rawValue, englishSourceID: String = LayoutLanguage.english.rawValue) throws {
         for language in LayoutLanguage.allCases {
-            let sourceID = language == .russian ? russianSourceID : language.rawValue
-            let filter = [kTISPropertyInputSourceID as String: sourceID] as CFDictionary
-            let list = TISCreateInputSourceList(filter, true).takeRetainedValue() as! [TISInputSource]
-            guard let source = list.first, let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
+            let sourceID = language == .russian ? russianSourceID : englishSourceID
+            guard let source = LayoutKeyboardSources.source(sourceID),
+                  let data = LayoutKeyboardData(source) else {
                 throw NSError(domain: "LayoutModule", code: 1, userInfo: [NSLocalizedDescriptionKey: "Нет раскладки \(sourceID)"])
             }
             sources[language] = source
-            let data = Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue()
-            let layout = UnsafeRawPointer(CFDataGetBytePtr(data)).assumingMemoryBound(to: UCKeyboardLayout.self)
+            sourceIDs[language] = sourceID
             for code in UInt16(0)..<128 {
                 for shift in [false, true] {
                     for capsLock in [false, true] {
-                        var dead: UInt32 = 0
-                        var length = 0
-                        var chars = [UniChar](repeating: 0, count: 8)
-                        let modifiers = (shift ? UInt32(shiftKey) : 0) | (capsLock ? UInt32(alphaLock) : 0)
-                        let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), modifiers >> 8, UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, chars.count, &length, &chars)
-                        if status == noErr, length > 0 { characters[language, default: [:]][LayoutStrokeKey(code: code, shift: shift, capsLock: capsLock)] = String(utf16CodeUnits: chars, count: length) }
+                        if let text = data.string(code: code, shift: shift, capsLock: capsLock) {
+                            characters[language, default: [:]][LayoutStrokeKey(code: code, shift: shift, capsLock: capsLock)] = text
+                        }
                     }
                 }
             }
@@ -73,6 +69,13 @@ public final class LayoutTable {
                 }
             }
         }
+    }
+    public static func enabled() throws -> LayoutTable? {
+        guard Thread.isMainThread else { return nil }
+        let catalog = LayoutKeyboardSources.shared
+        _ = catalog.current(refresh: true)
+        guard let russian = catalog.target(.russian), let english = catalog.target(.english) else { return nil }
+        return try LayoutTable(russianSourceID: russian, englishSourceID: english)
     }
     public func string(_ strokes: [LayoutStroke], in language: LayoutLanguage) -> String {
         strokes.map { $0.keepsQuote ? "\"" : (characters[language]?[LayoutStrokeKey(code: $0.code, shift: $0.shift, capsLock: $0.capsLock)] ?? "") }.joined()
@@ -148,17 +151,24 @@ public final class LayoutTable {
     }
     static func sourceChanged() -> LayoutLanguage? {
         guard Thread.isMainThread else { return LayoutCurrentSource.shared.value }
+        _ = LayoutKeyboardSources.shared.current(refresh: true)
         return LayoutCurrentSource.shared.observe(systemCurrent())
     }
     private static func systemCurrent() -> LayoutLanguage? {
-        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
-        return LayoutLanguage(rawValue: Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String)
+        LayoutKeyboardSources.shared.current()
     }
     public func prepareSelection(_ language: LayoutLanguage) -> (() -> Bool)? {
-        guard Thread.isMainThread, let source = sources[language] else { return nil }
+        guard Thread.isMainThread, let source = sources[language], let id = sourceIDs[language] else { return nil }
+        let catalog = LayoutKeyboardSources.shared
+        _ = catalog.current(refresh: true)
+        guard LayoutLanguage.allCases.allSatisfy({ catalog.target($0) == sourceIDs[$0] }) else { return nil }
         return {
             guard Thread.isMainThread else { return false }
-            return LayoutCurrentSource.shared.select(language) { TISSelectInputSource(source) == noErr }
+            return LayoutCurrentSource.shared.select(language) {
+                guard TISSelectInputSource(source) == noErr else { return false }
+                catalog.observe(id)
+                return true
+            }
         }
     }
     @discardableResult public func select(_ language: LayoutLanguage) -> Bool {
@@ -267,14 +277,23 @@ public enum LayoutDecision {
         if rule == .convert {
             guard LayoutVocabulary.valid(original), LayoutVocabulary.valid(alternate) else { return nil }
         } else {
-            guard eligible(original, allowMixedCase: rule != nil), eligible(alternate, allowMixedCase: rule != nil), alternate.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || (48...57).contains($0.value) }) else { return nil }
+            guard eligible(original, strokes: word, language: current, table: table, allowMixedCase: rule != nil),
+                  eligible(alternate, strokes: word, language: current.other, table: table, allowMixedCase: rule != nil),
+                  alternate.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || (48...57).contains($0.value) }) else { return nil }
         }
         return LayoutCandidate(original: original.lowercased(), alternate: alternate.lowercased(), language: current)
     }
-    private static func eligible(_ word: String, allowMixedCase: Bool = false) -> Bool {
+    private static func eligible(_ word: String, strokes: [LayoutStroke], language: LayoutLanguage, table: LayoutTable, allowMixedCase: Bool = false) -> Bool {
         if word.count == 1 { return word.unicodeScalars.allSatisfy { CharacterSet.letters.contains($0) } }
         guard word.count >= 2 else { return false }
-        guard word.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || (48...57).contains($0.value) || ",.;'[]`<>:\"{}~".unicodeScalars.contains($0) }) else { return false }
+        guard strokes.allSatisfy({ stroke in
+            let text = table.string([stroke], in: language)
+            guard !text.isEmpty else { return false }
+            if text.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || (48...57).contains($0.value) }) { return true }
+            let alternate = table.string([stroke], in: language.other)
+            return text.unicodeScalars.allSatisfy({ CharacterSet.punctuationCharacters.contains($0) || CharacterSet.symbols.contains($0) })
+                && !alternate.isEmpty && alternate.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) })
+        }) else { return false }
         let chars = Array(word)
         if !allowMixedCase && chars.count > 1 && chars.dropFirst().contains(where: { $0.isUppercase }) && word != word.uppercased() { return false }
         return true
