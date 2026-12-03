@@ -89,6 +89,7 @@ public final class LayoutModule {
         return nil
     }
     public func start() {
+        guard settings.layoutEnabled, !stopped else { return }
         settings.layoutVocabulary.importSeed()
         do { table = try LayoutTable() } catch { failure = error.localizedDescription; diagnostics.updateInactive(.noTable); return }
         _ = LayoutTable.current()
@@ -149,6 +150,7 @@ public final class LayoutModule {
     }
     private func refresh() {
         lock.lock(); defer { lock.unlock() }
+        guard !stopped else { return }
         auto = settings.layoutAutoSwitch
         keepQuotes = settings.layoutKeepQuotes
         excludedIDs = Set(settings.layoutExcludedBundleIDs)
@@ -170,7 +172,7 @@ public final class LayoutModule {
     }
     public func retryHotkey() { if !hotkeyOK && !recording { refreshHotkey() } }
     public func refreshHotkey() {
-        guard !recording else { return }
+        guard settings.layoutEnabled, !stopped, !recording else { return }
         hotkeyOK = hotkeys.register(id: "layout.case", combo: settings.layoutCaseHotkey) { [weak self] in
             guard let self else { return }
             self.lock.lock(); defer { self.lock.unlock() }

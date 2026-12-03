@@ -228,7 +228,10 @@ public struct SettingsPermissionState {
     private let clear: () -> Void
     private let loginStatus = NSTextField(wrappingLabelWithString: "")
     private let login = NSButton(checkboxWithTitle: "Запускать при входе", target: nil, action: nil)
-    private let brath = NSButton(checkboxWithTitle: "Показывать Brath", target: nil, action: nil)
+    private let clipboardPart = NSButton(checkboxWithTitle: "История буфера", target: nil, action: nil)
+    private let screenshotsPart = NSButton(checkboxWithTitle: "Снимки", target: nil, action: nil)
+    private let layoutPart = NSButton(checkboxWithTitle: "Раскладка", target: nil, action: nil)
+    private let brath = NSButton(checkboxWithTitle: "Brath", target: nil, action: nil)
     private let brathPreferences: BrathPreferences
     private let pause = NSButton(checkboxWithTitle: "Приостановить запись", target: nil, action: nil)
     private let permissions = NSStackView()
@@ -250,8 +253,14 @@ public struct SettingsPermissionState {
         appearanceChoice.target = self
         appearanceChoice.action = #selector(changeAppearance)
         appearanceChoice.identifier = NSUserInterfaceItemIdentifier("appearanceChoice")
-        NotificationCenter.default.addObserver(self, selector: #selector(syncAppearance), name: .pultSettingsDidChange, object: settings)
-        group("Приложение", rows: [("", login), ("", loginStatus), ("", brath), ("Оформление", appearanceChoice), ("Запись буфера", pause)])
+        NotificationCenter.default.addObserver(self, selector: #selector(syncSettings), name: .pultSettingsDidChange, object: settings)
+        for (button, key) in [(clipboardPart, "clipboardEnabled"), (screenshotsPart, "screenshotsEnabled"), (layoutPart, "layoutEnabled")] {
+            button.identifier = NSUserInterfaceItemIdentifier(key)
+            button.target = self
+            button.action = #selector(togglePart(_:))
+        }
+        group("Приложение", rows: [("", login), ("", loginStatus), ("Оформление", appearanceChoice), ("Запись буфера", pause)])
+        group("Части Хомяка", rows: [("", clipboardPart), ("", screenshotsPart), ("", layoutPart), ("", brath)])
         group("История", rows: [("Хранение", NSTextField(labelWithString: "на этом Mac, зашифровано")), ("", clearButton)])
         automaticUpdates.target = self; automaticUpdates.action = #selector(toggleUpdates)
         automaticUpdates.identifier = NSUserInterfaceItemIdentifier("automaticUpdates")
@@ -273,6 +282,23 @@ public struct SettingsPermissionState {
     @objc private func syncAppearance() {
         appearanceChoice.selectItem(at: PultAppearance.allCases.firstIndex(of: settings.appearance) ?? 0)
     }
+    @objc private func togglePart(_ sender: NSButton) {
+        let enabled = sender.state == .on
+        switch sender.identifier?.rawValue {
+        case "clipboardEnabled": settings.clipboardEnabled = enabled
+        case "screenshotsEnabled": settings.screenshotsEnabled = enabled
+        case "layoutEnabled": settings.layoutEnabled = enabled
+        default: break
+        }
+    }
+    @objc private func syncSettings() {
+        syncAppearance()
+        clipboardPart.state = settings.clipboardEnabled ? .on : .off
+        screenshotsPart.state = settings.screenshotsEnabled ? .on : .off
+        layoutPart.state = settings.layoutEnabled ? .on : .off
+        pause.state = settings.recordingPaused ? .on : .off
+        pause.isEnabled = settings.clipboardEnabled
+    }
     @objc private func syncLogin() {
         login.state = LoginLaunchController.shared.isEnabled ? .on : .off
         loginStatus.stringValue = LoginLaunchController.shared.statusText
@@ -292,7 +318,7 @@ public struct SettingsPermissionState {
     func refresh() {
         automaticUpdates.state = updates.isEnabled ? .on : .off
         checkUpdates.isEnabled = updates.isEnabled
-        syncAppearance()
+        syncSettings()
         syncBrath()
         login.state = LoginLaunchController.shared.isEnabled ? .on : .off
         loginStatus.stringValue = LoginLaunchController.shared.statusText

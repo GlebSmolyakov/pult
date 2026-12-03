@@ -37,6 +37,12 @@ func makeStore() throws -> ClipStore {
 }
 
 MainActor.assumeIsolated {
+    if CommandLine.arguments.dropFirst().first == "--module-toggle-checks" {
+        do { try moduleToggleChecks() }
+        catch { check(false, "Выключатели частей: \(error)") }
+        print("\(checkCount) проверок, \(failureCount) упало")
+        exit(failureCount == 0 ? 0 : 1)
+    }
     if CommandLine.arguments.dropFirst().first == "--brath-launcher-checks" {
         do { try brathLauncherChecks() }
         catch { check(false, "Запуск Brath: \(error)") }
@@ -56,6 +62,7 @@ MainActor.assumeIsolated {
         catch { print("layout benchmark: \(error)"); exit(1) }
     }
     let tests: [(String, () throws -> Void)] = [
+        ("module toggles", moduleToggleChecks),
         ("Запуск и завершение Brath", brathLauncherChecks),
         ("Программа и выглядывание Brath", brathDirectorChecks),
         ("Спрайты и форма Brath", brathArtChecks),

@@ -44,6 +44,7 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
     private let deliver: (@escaping () -> Void) -> Void
     private var pending = false
     private var pollID = 0
+    private let workActive = OSAllocatedUnfairLock(initialState: true)
     private let historyHook: ClipboardHistoryHook
     private let shutdown: HistoryShutdown
     private var historyRegistration: UUID?
@@ -106,6 +107,7 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
 
     public func stop() {
         stopped = true
+        workActive.withLock { $0 = false }
         if let historyRegistration { historyHook.unregister(historyRegistration) }
         if let screenshotRegistration { historyHook.unregister(screenshotRegistration) }
         historyRegistration = nil
@@ -154,7 +156,9 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
         lastPrune = now()
         pollID += 1
         let id = pollID
-        let work: () throws -> (Bool, [ClipRecord]?, Bool) = { [board, quiet] in
+        let work: () throws -> (Bool, [ClipRecord]?, Bool) = { [board, quiet, workActive] in
+            let isActive = { workActive.withLock { $0 } }
+            guard isActive() else { return (false, nil, false) }
             var storedID: Int64?
             var deferred = deferredAtPoll || (!ownedScreenshot && quiet.shouldSkip(count))
             if canRead, ownedScreenshot || board.count == count {
@@ -162,11 +166,12 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
                 if !deferred {
                     do {
                         let snapshot = try readSnapshot(types: types, sourceBundleID: source, maxBytes: maxBytes) { index, type in
-                            candidate?.read(index, type)
+                            guard isActive() else { return nil }
+                            return candidate?.read(index, type)
                         }
                         deferred = !ownedScreenshot && quiet.shouldSkip(count)
                         let expected = screenshotPNG.map { Snapshot(items: [SnapshotItem(reps: [Representation(type: "public.png", data: $0)])], sourceBundleID: source) }
-                        if (ownedScreenshot || board.count == count), !deferred, expected == nil || expected == snapshot, let clip = classify(snapshot) {
+                        if isActive(), (ownedScreenshot || board.count == count), !deferred, expected == nil || expected == snapshot, let clip = classify(snapshot) {
                             storedID = try store.upsert(clip, source: source, now: timestamp)
                         }
                     } catch let reason as SkipReason {
@@ -176,7 +181,9 @@ private final class SystemClipboardWatchPasteboard: ClipboardWatchPasteboard {
             }
             deferred = deferred || (!ownedScreenshot && quiet.shouldSkip(count))
             let wasDeferred = deferred
+            guard isActive() else { return (false, nil, false) }
             let removed = try store.prune(now: timestamp, retentionDays: retention, maxItems: maxItems, maxBytes: maxHistoryBytes)
+            guard isActive() else { return (false, nil, false) }
             let records = changed || removed ? try store.list() : nil
             return (wasDeferred, records, storedID.map { id in records?.contains(where: { $0.id == id }) == true } ?? false)
         }

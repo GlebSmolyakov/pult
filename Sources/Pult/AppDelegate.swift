@@ -35,6 +35,7 @@ import os
     private var reportedConflicts = Set<String>()
     private var historyItem: NSMenuItem?
     private var pauseItem: NSMenuItem?
+    private var clearItem: NSMenuItem?
     private var loginItem: NSMenuItem?
 
     init(settings: PultSettings = .shared) {
@@ -89,12 +90,13 @@ import os
             }
         }
         buildMenu()
-        registerHotkey()
+        startModules()
         loadClipboard()
         settingsObserver = NotificationCenter.default.addObserver(forName: .pultSettingsDidChange, object: settings, queue: .main) { [weak self] notification in
             let key = notification.userInfo?["key"] as? String
             MainActor.assumeIsolated {
                 if key == "clipboardHotkey" { self?.registerHotkey() }
+                if key == "clipboardEnabled" || key == "screenshotsEnabled" || key == "layoutEnabled" { self?.startModules() }
                 if key == "appearance" { self?.settings.appearance.apply() }
                 self?.updateMenu()
             }
@@ -117,11 +119,16 @@ import os
                     self?.screenshots?.retryHotkey()
                     self?.layout?.retryHotkey()
                 }
-                clipboard.start(onReady: { [weak self] in self?.startModules() })
+                if self.settings.clipboardEnabled {
+                    clipboard.start(onReady: { [weak self] in self?.importCopyLessIfRequested() })
+                } else {
+                    self.importCopyLessIfRequested()
+                }
+                self.updateMenu()
             case .failure(let error):
                 self.recordingFailure = error is HistoryKeyError ? "Буфер: запись остановлена — нет ключа" : "Буфер: запись остановлена — ошибка базы"
                 Logger(subsystem: "local.pult", category: "app").error("Clipboard recording unavailable")
-                self.startModules()
+                self.updateMenu()
             }
         }
     }
@@ -129,16 +136,37 @@ import os
     deinit { NotificationCenter.default.removeObserver(self) }
 
     private func startModules() {
-        let screenshots = ScreenshotModule(settings: settings)
-        self.screenshots = screenshots
-        screenshots.onStatusChange = { [weak self] in self?.updateMenu() }
-        screenshots.start()
-        let layout = LayoutModule(settings: settings)
-        self.layout = layout
-        layout.onStatusChange = { [weak self] in self?.updateMenu() }
-        layout.start()
+        if settings.clipboardEnabled {
+            if !hotkeyRegistered { registerHotkey() }
+            clipboard?.start()
+        } else {
+            HotkeyCenter.shared.unregister(id: "clipboard.history")
+            hotkeyRegistered = false
+            clipboard?.stop()
+        }
+        if settings.screenshotsEnabled {
+            if screenshots == nil {
+                let screenshots = ScreenshotModule(settings: settings)
+                self.screenshots = screenshots
+                screenshots.onStatusChange = { [weak self] in self?.updateMenu() }
+                screenshots.start()
+            }
+        } else {
+            screenshots?.stop()
+            screenshots = nil
+        }
+        if settings.layoutEnabled {
+            if layout == nil {
+                let layout = LayoutModule(settings: settings)
+                self.layout = layout
+                layout.onStatusChange = { [weak self] in self?.updateMenu() }
+                layout.start()
+            }
+        } else {
+            layout?.stop()
+            layout = nil
+        }
         updateMenu()
-        importCopyLessIfRequested()
     }
 
     private func importCopyLessIfRequested() {
@@ -186,6 +214,7 @@ import os
         updates?.applicationWillTerminate()
         screenshots?.stop()
         layout?.stop()
+        clipboard?.stop()
         HotkeyCenter.shared.unregister(id: "clipboard.history")
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
@@ -228,6 +257,7 @@ import os
         historyItem?.keyEquivalentModifierMask = settings.clipboardHotkey.menuModifierFlags
         screenshotItem?.keyEquivalent = settings.screenshotHotkey.menuKeyEquivalent
         screenshotItem?.keyEquivalentModifierMask = settings.screenshotHotkey.menuModifierFlags
+        updateModuleVisibility(settings: settings)
         return menu
     }
 
@@ -240,7 +270,7 @@ import os
         historyItem = add("История буфера", action: #selector(showHistory), to: menu)
         screenshotItem = add("Снимок области", action: #selector(showScreenshot), to: menu)
         pauseItem = add("Пауза записи", action: #selector(togglePause), to: menu)
-        add("Очистить историю…", action: #selector(clearHistory), to: menu)
+        clearItem = add("Очистить историю…", action: #selector(clearHistory), to: menu)
         let preferences = add("Настройки…", action: #selector(showSettings), to: menu)
         preferences.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
         preferences.keyEquivalent = ","
@@ -278,10 +308,29 @@ import os
         historyItem?.keyEquivalentModifierMask = settings.clipboardHotkey.menuModifierFlags
         pauseItem?.state = settings.recordingPaused ? .on : .off
         loginItem?.state = LoginLaunchController.shared.isEnabled ? .on : .off
+        updateModuleVisibility(settings: settings)
+    }
+
+    private func updateModuleVisibility(settings: PultSettings) {
+        historyItem?.isHidden = !settings.clipboardEnabled
+        pauseItem?.isHidden = !settings.clipboardEnabled
+        clearItem?.isHidden = !settings.clipboardEnabled
+        screenshotItem?.isHidden = !settings.screenshotsEnabled
+        layoutItem?.isHidden = !settings.layoutEnabled
+        if !settings.clipboardEnabled {
+            stateItem?.isHidden = true
+            hotkeyStateItem?.isHidden = true
+            historyItem?.keyEquivalent = ""
+        }
+        if !settings.screenshotsEnabled {
+            screenshotStateItem?.isHidden = true
+            screenshotItem?.keyEquivalent = ""
+        }
+        if !settings.layoutEnabled { layoutStateItem?.isHidden = true }
     }
 
     private func registerHotkey() {
-        guard !recordingHotkey else { return }
+        guard settings.clipboardEnabled, !recordingHotkey else { return }
         HotkeyCenter.shared.unregister(id: "clipboard.history")
         let combo = settings.clipboardHotkey
         let registered = HotkeyCenter.shared.register(id: "clipboard.history", combo: combo) { [weak self] in self?.clipboard?.showHistory() }

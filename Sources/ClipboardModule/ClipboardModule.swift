@@ -18,7 +18,10 @@ private struct PasteRequest: Sendable {
     private let hotkeys: HotkeyCenter
     private let deferHotkeys: (@escaping () -> Void) -> Void
     public var onSnippetHotkeysChange: (() -> Void)?
-    private let watcher: ClipboardWatcher?
+    private var watcher: ClipboardWatcher?
+    private let observesPasteboard: Bool
+    private var stopped = false
+    private var workActive = OSAllocatedUnfairLock(initialState: true)
     private var snippetHotkeyIDs: [String] = []
     private var recordingObserver: NSObjectProtocol?
     private var recordingHotkey = false
@@ -33,26 +36,37 @@ private struct PasteRequest: Sendable {
     private var settingsObserver: NSObjectProtocol?
     private let logger = Logger(subsystem: "local.pult", category: "clipboard")
 
-    public init(settings: PultSettings = .shared, store: ClipStore, allowsGlobalHotkeys: Bool = true, observesPasteboard: Bool = true, hotkeys: HotkeyCenter = .shared, deferHotkeys: @escaping (@escaping () -> Void) -> Void = { body in DispatchQueue.main.async { body() } }) {
+    public init(settings: PultSettings = .shared, store: ClipStore, workQueue: DispatchQueue = DispatchQueue(label: "local.pult.clipboard.work", qos: .userInitiated), allowsGlobalHotkeys: Bool = true, observesPasteboard: Bool = true, hotkeys: HotkeyCenter = .shared, deferHotkeys: @escaping (@escaping () -> Void) -> Void = { body in DispatchQueue.main.async { body() } }) {
         self.hotkeys = hotkeys; self.deferHotkeys = deferHotkeys
         self.allowsGlobalHotkeys = allowsGlobalHotkeys
         self.settings = settings
-        let model = HistoryModel(store: store)
+        let model = HistoryModel(store: store, workQueue: workQueue)
         self.model = model
-        watcher = observesPasteboard ? ClipboardWatcher(settings: settings, model: model) : nil
+        self.observesPasteboard = observesPasteboard
         let failure: () -> Void = { [weak self] in
             self?.recordingStopped = true
             self?.watcher?.stop()
             self?.onStatusChange?()
         }
         model.onSnippetsChange = { [weak self] in self?.registerSnippetHotkeys() }
-        watcher?.onFailure = failure
         model.onFailure = failure
     }
 
     public func start(onReady: (() -> Void)? = nil) {
+        guard settings.clipboardEnabled else { onReady?(); return }
         MainStallWatchdog.shared.start()
         guard settingsObserver == nil else { return }
+        stopped = false
+        workActive = OSAllocatedUnfairLock(initialState: true)
+        recordingStopped = false
+        if observesPasteboard {
+            watcher = ClipboardWatcher(settings: settings, model: model)
+            watcher?.onFailure = { [weak self] in
+                self?.recordingStopped = true
+                self?.watcher?.stop()
+                self?.onStatusChange?()
+            }
+        }
         model.reloadSnippets(completion: onReady)
         recordingObserver = NotificationCenter.default.addObserver(forName: .pultHotkeyRecordingChanged, object: nil, queue: .main) { [weak self] notification in
             let recording = notification.userInfo?["recording"] as? Bool ?? false
@@ -71,6 +85,22 @@ private struct PasteRequest: Sendable {
         }
     }
 
+    public func stop() {
+        stopped = true
+        workActive.withLock { $0 = false }
+        watcher?.stop()
+        watcher = nil
+        panel?.orderOut(nil)
+        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
+        if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
+        settingsObserver = nil
+        recordingObserver = nil
+        recordingHotkey = false
+        for id in snippetHotkeyIDs { hotkeys.unregister(id: id) }
+        snippetHotkeyIDs.removeAll()
+        snippetHotkeyErrors.removeAll()
+    }
+
     deinit {
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
@@ -80,10 +110,14 @@ private struct PasteRequest: Sendable {
         let retention = settings.retentionDays
         let maximum = settings.maxItems
         let budget = settings.maxHistoryMegabytes * 1024 * 1024
-        model.mutate { try $0.prune(retentionDays: retention, maxItems: maximum, maxBytes: budget) }
+        model.mutate { [workActive] store in
+            guard workActive.withLock({ $0 }) else { return }
+            try store.prune(retentionDays: retention, maxItems: maximum, maxBytes: budget)
+        }
     }
 
     public func showHistory() {
+        guard !stopped, settings.clipboardEnabled else { return }
         MainStallWatchdog.shared.record(.history)
         let target = NSWorkspace.shared.frontmostApplication
         targetPID = target?.processIdentifier
@@ -171,6 +205,7 @@ private struct PasteRequest: Sendable {
     }
 
     @discardableResult private func write(_ representations: [[Representation]], request: PasteRequest, copyOnly: Bool = false) -> Bool {
+        guard !stopped, settings.clipboardEnabled else { return false }
         MainStallWatchdog.shared.record(copyOnly ? .copy : .paste)
         guard !cancelExpired(request) else { return false }
         let pasteboardItems = representations.map { reps in
@@ -190,7 +225,7 @@ private struct PasteRequest: Sendable {
         if copyOnly { return true }
         let expectedChangeCount = pasteboard.changeCount
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, logger] in
-            guard let self, !self.cancelExpired(request) else { return }
+            guard let self, !self.stopped, self.settings.clipboardEnabled, !self.cancelExpired(request) else { return }
             guard shouldPaste(expectedChangeCount: expectedChangeCount, actualChangeCount: NSPasteboard.general.changeCount, expectedPID: request.pid, actualPID: NSWorkspace.shared.frontmostApplication?.processIdentifier, expires: request.expires) else {
                 logger.notice("Paste cancelled: clipboard or foreground application changed")
                 return
@@ -281,7 +316,7 @@ private struct PasteRequest: Sendable {
         for id in snippetHotkeyIDs { hotkeys.unregister(id: id) }
         snippetHotkeyIDs.removeAll()
         snippetHotkeyErrors.removeAll()
-        if !recordingHotkey {
+        if !stopped && settings.clipboardEnabled && !recordingHotkey {
             for snippet in model.snippets {
                 guard let combo = snippet.hotkey else { continue }
                 let id = "clipboard.snippet.\(snippet.id)"

@@ -107,7 +107,7 @@ import BrathApp
                             brathPreferences: preferences)
     func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
     let checkbox = try require(descendants(view).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "brathEnabled" })
-    expectEqual(checkbox.title, "Показывать Brath")
+    expectEqual(checkbox.title, "Brath")
     expectEqual(checkbox.state, .off)
     checkbox.state = .on
     NSApp.sendAction(try require(checkbox.action), to: checkbox.target, from: checkbox)

@@ -29,6 +29,9 @@ public final class PultSettings: ObservableObject {
         self.defaults = defaults
         layoutVocabulary = LayoutVocabulary(defaults: defaults, now: now)
         defaults.register(defaults: [
+            "clipboardEnabled": true,
+            "screenshotsEnabled": true,
+            "layoutEnabled": true,
             "retentionDays": 30,
             "maxItems": 2000,
             "maxClipMegabytes": 20,
@@ -59,6 +62,21 @@ public final class PultSettings: ObservableObject {
     public var appearance: PultAppearance {
         get { PultAppearance(rawValue: defaults.string(forKey: "appearance") ?? "system") ?? .system }
         set { set(newValue.rawValue, key: "appearance") }
+    }
+
+    public var clipboardEnabled: Bool {
+        get { defaults.bool(forKey: "clipboardEnabled") }
+        set { set(newValue, key: "clipboardEnabled") }
+    }
+
+    public var screenshotsEnabled: Bool {
+        get { defaults.bool(forKey: "screenshotsEnabled") }
+        set { set(newValue, key: "screenshotsEnabled") }
+    }
+
+    public var layoutEnabled: Bool {
+        get { defaults.bool(forKey: "layoutEnabled") }
+        set { set(newValue, key: "layoutEnabled") }
     }
 
     public var clipboardHotkey: KeyCombo {

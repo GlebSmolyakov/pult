@@ -6,12 +6,14 @@ import os
 @MainActor public final class ScreenshotModule {
     private let hotkeys: HotkeyCenter
     private let settings: PultSettings
+    private var stopped = false
     private let permission = ShotPermission()
     private var windows: [ShotWindow] = []
     private var activeEditor: ShotEditorView?
     private var previousApplication: NSRunningApplication?
     public var isScreenshotOpen: Bool { capturing || saving || session.isOpen || session.captureID != nil }
     private var capturing = false
+    private var captureGeneration = 0
     private var recording = false
     private var registered = false
     private var settingsObserver: NSObjectProtocol?
@@ -98,6 +100,8 @@ import os
     }
     public init(settings: PultSettings = .shared, hotkeys: HotkeyCenter = .shared) { self.settings = settings; self.hotkeys = hotkeys }
     public func start() {
+        guard settings.screenshotsEnabled, settingsObserver == nil else { return }
+        stopped = false
         MainStallWatchdog.shared.start()
         refreshHotkey()
         resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.willResignActiveNotification, object: NSApp, queue: .main) { [weak self] _ in
@@ -163,7 +167,11 @@ import os
         }
     }
     public func stop() {
+        stopped = true
+        captureGeneration += 1
+        capturing = false
         hotkeys.unregister(id: "screenshot.area")
+        registered = false
         if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
         if let recordingObserver { NotificationCenter.default.removeObserver(recordingObserver) }
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
@@ -188,14 +196,14 @@ import os
     }
     public func retryHotkey() { if !registered { refreshHotkey() } }
     public func refreshHotkey() {
-        guard !recording else { return }
+        guard settings.screenshotsEnabled, !stopped, !recording else { return }
         registered = hotkeys.register(id: "screenshot.area", combo: settings.screenshotHotkey) { [weak self] in
             self?.log("hotkey"); self?.captureArea()
         }
         onStatusChange?()
     }
     public func captureArea() {
-        guard !recording else { return }
+        guard settings.screenshotsEnabled, !stopped, !recording else { return }
         if session.isSuspended {
             resumeEditor()
             return
@@ -216,13 +224,17 @@ import os
         capturing = true; captureFailure = nil
         MainStallWatchdog.shared.record(.screenshot)
         let captureID = session.startCapture()
+        captureGeneration += 1
+        let generation = captureGeneration
         log("capture start")
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.captureGeneration == generation else { return }
             defer {
-                self.capturing = false
-                self.hotkeys.unregister(id: "screenshot.escape")
-                self.onStatusChange?()
+                if self.captureGeneration == generation {
+                    self.capturing = false
+                    self.hotkeys.unregister(id: "screenshot.escape")
+                    self.onStatusChange?()
+                }
             }
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
