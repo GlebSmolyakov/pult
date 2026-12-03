@@ -1,0 +1,148 @@
+import AppKit
+import BrathArt
+import BrathCore
+import BrathProtocol
+
+@MainActor
+public final class BrathPresence: NSObject, NSApplicationDelegate {
+    private let store = BrathStore(defaults: .standard)
+    private var director: BrathDirector!
+    private var panel: NotchWindow?
+    private var timer: Timer?
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var distributedObservers: [NSObjectProtocol] = []
+    private var locked = false
+    private var displaySleeping = false
+    private var machineSleeping = false
+    private var lastSave: TimeInterval = 0
+    private let peekImmediately: Bool
+    private var previewUntil: TimeInterval = -.infinity
+
+    public init(peekImmediately: Bool = false) {
+        self.peekImmediately = peekImmediately
+        super.init()
+    }
+
+    public static func idleSeconds(using read: (CGEventSourceStateID, CGEventType) -> TimeInterval = { CGEventSource.secondsSinceLastEventType($0, eventType: $1) }) -> TimeInterval {
+        read(.combinedSessionState, CGEventType(rawValue: UInt32.max)!)
+    }
+
+    public static func notch(frame: CGRect, left: CGRect?, right: CGRect?) -> CGRect? {
+        guard let left, let right, !left.isEmpty, !right.isEmpty,
+              left.maxX < right.minX, left.height > 0, right.height > 0 else { return nil }
+        let height = min(left.height, right.height)
+        let rect = CGRect(x: left.maxX, y: frame.maxY - height, width: right.minX - left.maxX, height: height)
+        guard frame.contains(rect) else { return nil }
+        return rect
+    }
+
+    public func applicationDidFinishLaunching(_ notification: Notification) {
+        let now = ProcessInfo.processInfo.systemUptime
+        director = BrathDirector(life: store.load(), now: now, peekImmediately: peekImmediately)
+        if peekImmediately { previewUntil = now + 10 }
+        lastSave = now
+        observeEvents()
+        observeSystem()
+        relocate()
+        step()
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.step() }
+        }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    public func applicationWillTerminate(_ notification: Notification) {
+        timer?.invalidate()
+        if let director { store.save(director.life) }
+        for (center, observer) in observers { center.removeObserver(observer) }
+        for observer in distributedObservers { DistributedNotificationCenter.default().removeObserver(observer) }
+    }
+
+    private func observeEvents() {
+        let center = DistributedNotificationCenter.default()
+        for event in BrathEvent.allCases {
+            let rawValue = event.rawValue
+            distributedObservers.append(center.addObserver(forName: event.notificationName, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let event = BrathEvent(rawValue: rawValue) else { return }
+                    BrathLog.logger.notice("event \(event.rawValue, privacy: .public)")
+                    if event == .quit { NSApplication.shared.terminate(nil); return }
+                    self.step()
+                    self.apply(self.director.handle(event, at: ProcessInfo.processInfo.systemUptime))
+                }
+            })
+        }
+        for (name, value) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            distributedObservers.append(center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.locked = value; self?.step() }
+            })
+        }
+    }
+
+    private func observeSystem() {
+        observe(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { [weak self] in self?.relocate() }
+        let workspace = NSWorkspace.shared.notificationCenter
+        observe(workspace, NSWorkspace.screensDidSleepNotification) { [weak self] in self?.displaySleeping = true; self?.step() }
+        observe(workspace, NSWorkspace.screensDidWakeNotification) { [weak self] in self?.displaySleeping = false; self?.step() }
+        observe(workspace, NSWorkspace.willSleepNotification) { [weak self] in
+            self?.machineSleeping = true
+            self?.step()
+            if let self { self.store.save(self.director.life) }
+        }
+        observe(workspace, NSWorkspace.didWakeNotification) { [weak self] in self?.machineSleeping = false; self?.step() }
+        observe(workspace, NSWorkspace.sessionDidResignActiveNotification) { [weak self] in self?.locked = true; self?.step() }
+        observe(workspace, NSWorkspace.sessionDidBecomeActiveNotification) { [weak self] in self?.locked = false; self?.step() }
+        observe(workspace, NSWorkspace.accessibilityDisplayOptionsDidChangeNotification) { [weak self] in self?.updateMotion() }
+    }
+
+    private func observe(_ center: NotificationCenter, _ name: Notification.Name, action: @escaping @MainActor () -> Void) {
+        let observer = center.addObserver(forName: name, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { action() }
+        }
+        observers.append((center, observer))
+    }
+
+    private func relocate() {
+        let now = ProcessInfo.processInfo.systemUptime
+        apply(director.resetPresentation(at: now))
+        panel?.apply(.hide, now: now)
+        panel?.close()
+        panel = nil
+        for screen in NSScreen.screens {
+            guard let notch = Self.notch(frame: screen.frame, left: screen.auxiliaryTopLeftArea, right: screen.auxiliaryTopRightArea) else { continue }
+            let window = NotchWindow(notch: notch)
+            window.onHover = { [weak self] inside in
+                guard let self else { return }
+                self.apply(self.director.hover(inside, at: ProcessInfo.processInfo.systemUptime))
+            }
+            panel = window
+            updateMotion()
+            if !locked && !displaySleeping && !machineSleeping { window.orderFrontRegardless() }
+            break
+        }
+    }
+
+    private func updateMotion() {
+        panel?.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private func apply(_ cues: [BrathCue]) {
+        let now = ProcessInfo.processInfo.systemUptime
+        for cue in cues {
+            BrathLog.cue(cue)
+            panel?.apply(cue, now: now)
+        }
+    }
+
+    private func step() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let idle = now < previewUntil ? 0 : Self.idleSeconds()
+        apply(director.tick(now: now, idleSeconds: idle, locked: locked || displaySleeping || machineSleeping))
+        panel?.animate(now: now, needs: director.life.needs, asleep: director.asleep)
+        if now - lastSave >= 60 {
+            store.save(director.life)
+            lastSave = now
+        }
+    }
+}

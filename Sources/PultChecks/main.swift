@@ -50,6 +50,7 @@ MainActor.assumeIsolated {
         catch { print("layout benchmark: \(error)"); exit(1) }
     }
     let tests: [(String, () throws -> Void)] = [
+        ("Программа и выглядывание Brath", brathDirectorChecks),
         ("Спрайты и форма Brath", brathArtChecks),
         ("события Brath", brathEventChecks),
         ("ограничение очереди Brath", brathEventBackpressureChecks),

@@ -49,7 +49,7 @@ def check_sources():
     for path in sorted((ROOT / "Resources").rglob("*")):
         if path.suffix == ".plist":
             values = plistlib.loads(path.read_bytes())
-            executable = "PultUpdater" if path.name == "PultUpdater-Info.plist" else "Pult"
+            executable = {"PultUpdater-Info.plist": "PultUpdater", "Brath-Info.plist": "Brath"}.get(path.name, "Pult")
             for key, value in values.items():
                 if path.name == "local.pult.agent.plist" and key in {"Label", "BundleProgram"}:
                     expected = {"Label": "local.pult.agent", "BundleProgram": "Contents/MacOS/Pult"}
@@ -57,7 +57,7 @@ def check_sources():
                 elif key == "CFBundleExecutable":
                     require(value == executable, f"Changed executable in {path}")
                 elif key == "CFBundleIdentifier":
-                    identifier = "local.pult.updater" if executable == "PultUpdater" else "local.pult"
+                    identifier = {"PultUpdater": "local.pult.updater", "Brath": "local.pult.brath"}.get(executable, "local.pult")
                     require(value == identifier, f"Changed bundle ID in {path}")
                 elif key == "SUFeedURL":
                     require(value == "https://github.com/ffelrm/pult/releases/latest/download/appcast.xml",
