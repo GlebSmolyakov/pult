@@ -10,6 +10,7 @@ public struct LayoutEventTarget: Equatable {
 public enum LayoutMouseGesture {
     public static let types: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseUp, .rightMouseUp, .otherMouseUp, .scrollWheel]
     public static func cancelsPending(_ type: CGEventType) -> Bool { types.contains(type) }
+    public static func preservesTyping(_ type: CGEventType) -> Bool { type == .scrollWheel }
 }
 
 public enum LayoutEventRoute: Equatable {

@@ -366,6 +366,7 @@ public final class LayoutModule {
         return handle(type, event, allowOptionTap: allowOptionTap) ? Unmanaged.passUnretained(event) : nil
     }
     private func handle(_ type: CGEventType, _ event: CGEvent, literal: String? = nil, allowOptionTap: Bool = true) -> Bool {
+        if LayoutMouseGesture.preservesTyping(type) { return true }
         guard !recording else { invalidate(resetReason: .recording); return true }
         guard !IsSecureEventInputEnabled() else { invalidate(resetReason: .secure); diagnostics.reset(.secure); return true }
         guard let table else { invalidate(resetReason: .noTable); return true }

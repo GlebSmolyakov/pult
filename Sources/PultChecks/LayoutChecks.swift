@@ -13,6 +13,7 @@ func layoutChecks() throws {
     try layoutTermChecks(table: table)
     try layoutLetterChecks(table: table)
     try layoutEarlySwitchChecks(table: table)
+    try layoutScrollChecks(table: table)
     try layoutPairChecks(table: table)
     try layoutCapsChecks(table: table)
     try layoutCorrectionChecks(table: table)
