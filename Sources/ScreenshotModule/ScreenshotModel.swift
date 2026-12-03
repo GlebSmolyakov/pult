@@ -22,7 +22,19 @@ public enum ShotHandle: Int, CaseIterable {
     }
 }
 
+public enum ShotSelectionZone: Equatable {
+    case outside, inside, handle(ShotHandle)
+}
+
 public enum ShotGeometry {
+    public static func selectionZone(at point: CGPoint, in selection: CGRect) -> ShotSelectionZone {
+        guard !selection.isEmpty else { return .outside }
+        if let handle = ShotHandle.allCases.first(where: {
+            let center = $0.point(in: selection)
+            return abs(center.x - point.x) <= 7 && abs(center.y - point.y) <= 7
+        }) { return .handle(handle) }
+        return selection.contains(point) ? .inside : .outside
+    }
     public static func selection(from a: CGPoint, to b: CGPoint, bounds: CGRect, scale: CGFloat) -> CGRect {
         let r = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y)).intersection(bounds)
         guard !r.isNull, r.width > 0, r.height > 0 else { return .zero }

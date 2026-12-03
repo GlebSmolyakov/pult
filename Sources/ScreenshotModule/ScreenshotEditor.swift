@@ -4,6 +4,21 @@ import PultCore
 
 private let shotEditorLog = Logger(subsystem: "local.pult", category: "screenshot")
 
+private extension ShotHandle {
+    var cursorPosition: NSCursor.FrameResizePosition {
+        switch self {
+        case .bottomLeft: return .bottomLeft
+        case .bottom: return .bottom
+        case .bottomRight: return .bottomRight
+        case .right: return .right
+        case .topRight: return .topRight
+        case .top: return .top
+        case .topLeft: return .topLeft
+        case .left: return .left
+        }
+    }
+}
+
 @MainActor final class ShotWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -28,16 +43,17 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
     public private(set) var history: ShotHistory
     public var onFinish: ((ShotFinishReason) -> Void)?
     public var onSelected: (() -> Void)?
-    public var otherScreenEditing = false
-    public var selectingPreview = false
-    public var savedMessage: String? { didSet { positionToolbar(); needsDisplay = true } }
+    public var otherScreenEditing = false { didSet { updateCursor() } }
+    public var selectingPreview = false { didSet { updateCursor() } }
+    public var savedMessage: String? { didSet { positionToolbar(); needsDisplay = true; updateCursor() } }
     public var errorMessage: String? { didSet { needsDisplay = true } }
-    public var tool: ShotTool = .crop { didSet { updateButtons() } }
+    public var tool: ShotTool = .crop { didSet { updateButtons(); updateCursor() } }
     private var color: NSColor = .systemRed
     private var strokeWidth: CGFloat = 3
     private var dragStart: CGPoint?
     private var initialSelection: CGRect = .zero
     private var activeHandle: ShotHandle?
+    private var cursorTrackingArea: NSTrackingArea?
     private var draft: ShotAnnotation?
     private var previewSelection: CGRect?
     private var renderedBase: CGImage?
@@ -54,6 +70,7 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
         didSet {
             toolbar.subviews.compactMap { $0 as? NSControl }.forEach { $0.isEnabled = !exporting }
             if !exporting { updateButtons() }
+            updateCursor()
         }
     }
     private var toolButtons: [NSButton] = []
@@ -86,7 +103,45 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
     }
     required init?(coder: NSCoder) { fatalError() }
     public override var acceptsFirstResponder: Bool { true }
-    public override func resetCursorRects() { addCursorRect(bounds, cursor: isEditing ? .arrow : .crosshair) }
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let cursorTrackingArea { removeTrackingArea(cursorTrackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInActiveApp, .mouseMoved, .cursorUpdate], owner: self, userInfo: nil)
+        cursorTrackingArea = area
+        addTrackingArea(area)
+    }
+    public override func cursorUpdate(with event: NSEvent) {
+        if !updateCursor(at: convert(event.locationInWindow, from: nil)) { super.cursorUpdate(with: event) }
+    }
+    public override func mouseMoved(with event: NSEvent) {
+        if !updateCursor(at: convert(event.locationInWindow, from: nil)) { super.mouseMoved(with: event) }
+    }
+    private func updateCursor() {
+        guard let window, window.isVisible else { return }
+        _ = updateCursor(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+    @discardableResult private func updateCursor(at point: CGPoint) -> Bool {
+        guard window != nil else { return false }
+        if dragStart == nil {
+            guard bounds.contains(point) else { return false }
+            if let textField, textField.frame.contains(point) { return false }
+            guard hitTest(convert(point, to: superview)) === self else { NSCursor.arrow.set(); return true }
+        }
+        guard !exporting, savedMessage == nil, !otherScreenEditing else { NSCursor.arrow.set(); return true }
+        guard isEditing else { NSCursor.crosshair.set(); return true }
+        if let activeHandle {
+            NSCursor.frameResize(position: activeHandle.cursorPosition, directions: .all).set()
+        } else if dragStart != nil {
+            (tool == .crop ? NSCursor.closedHand : NSCursor.arrow).set()
+        } else {
+            switch ShotGeometry.selectionZone(at: point, in: state.selection) {
+            case .handle(let handle): NSCursor.frameResize(position: handle.cursorPosition, directions: .all).set()
+            case .inside: (tool == .crop ? NSCursor.openHand : NSCursor.arrow).set()
+            case .outside: NSCursor.arrow.set()
+            }
+        }
+        return true
+    }
     public override var wantsUpdateLayer: Bool { true }
     public override func updateLayer() {
         layer?.contents = source
@@ -237,7 +292,7 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
             renderQueue.async(execute: work)
         }
         updateButtons(); positionToolbar(); needsDisplay = true
-        window?.invalidateCursorRects(for: self)
+        updateCursor()
     }
     @objc private func chooseTool(_ sender: NSButton) { commitText(); tool = ShotTool(rawValue: sender.tag) ?? .crop; window?.makeFirstResponder(self) }
     @objc private func chooseColor(_ sender: NSButton) { guard tool.usesColor && sender.isEnabled else { return }; commitText(); color = colors[sender.tag]; updateButtons() }
@@ -279,14 +334,13 @@ private let shotEditorLog = Logger(subsystem: "local.pult", category: "screensho
         if otherScreenEditing { finish(reason: .outside); return }
         window?.makeKeyAndOrderFront(nil)
         let p = convert(event.locationInWindow, from: nil)
+        defer { updateCursor(at: p) }
         commitText()
         window?.makeFirstResponder(self)
         dragStart = p; initialSelection = history.state.selection
         if !isEditing { previewSelection = .zero; return }
-        activeHandle = ShotHandle.allCases.first { h in
-            let v = h.point(in: initialSelection)
-            return abs(v.x - p.x) <= 7 && abs(v.y - p.y) <= 7
-        }
+        activeHandle = nil
+        if case .handle(let handle) = ShotGeometry.selectionZone(at: p, in: initialSelection) { activeHandle = handle }
         if activeHandle != nil { return }
         guard initialSelection.contains(p) else { finish(reason: .outside); return }
         if tool == .crop { return }

@@ -24,6 +24,7 @@ private func shotPixel(_ rep: NSBitmapImageRep, x: Int, y: Int) -> [UInt8] {
 }
 
 @MainActor func screenshotChecks() throws {
+    screenshotSelectionZoneChecks()
     let epoch = Date(timeIntervalSince1970: 0), zone = try require(TimeZone(secondsFromGMT: 7200))
     let name = ShotFiles.filename(date: epoch, timeZone: zone)
     expectEqual(name, "Screenshot-1970-01-01-02-00-00.png")
@@ -250,4 +251,25 @@ private func shotPixel(_ rep: NSBitmapImageRep, x: Int, y: Int) -> [UInt8] {
     check(permission.check(preflight: { true }, request: { requests += 1 }))
     check(!permission.check(preflight: { false }, request: { requests += 1 }))
     expectEqual(requests, 1)
+}
+
+private func screenshotSelectionZoneChecks() {
+    let selection = CGRect(x: 100, y: 100, width: 200, height: 160)
+    for handle in ShotHandle.allCases {
+        let point = handle.point(in: selection)
+        expectEqual(ShotGeometry.selectionZone(at: point, in: selection), .handle(handle))
+        for dx: CGFloat in [-7, 7] {
+            for dy: CGFloat in [-7, 7] {
+                expectEqual(ShotGeometry.selectionZone(at: CGPoint(x: point.x + dx, y: point.y + dy), in: selection), .handle(handle))
+            }
+        }
+    }
+    expectEqual(ShotGeometry.selectionZone(at: CGPoint(x: 200, y: 180), in: selection), .inside)
+    expectEqual(ShotGeometry.selectionZone(at: CGPoint(x: 50, y: 180), in: selection), .outside)
+    expectEqual(ShotGeometry.selectionZone(at: CGPoint(x: 92.99, y: 180), in: selection), .outside)
+    expectEqual(ShotGeometry.selectionZone(at: CGPoint(x: 107.01, y: 180), in: selection), .inside)
+    expectEqual(ShotGeometry.selectionZone(at: CGPoint(x: 100, y: 130), in: selection), .inside)
+    expectEqual(ShotGeometry.selectionZone(at: .zero, in: .zero), .outside)
+    let tiny = CGRect(x: 100, y: 100, width: 4, height: 4)
+    expectEqual(ShotGeometry.selectionZone(at: CGPoint(x: 102, y: 102), in: tiny), .handle(.bottomLeft))
 }
