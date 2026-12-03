@@ -191,4 +191,24 @@ import ScreenshotModule
     check(session.isOpen); expectEqual(textEditor.state.annotations.last?.text, "test")
     textEditor.keyDown(with: enter)
     check(!session.isOpen); expectEqual(reasons.last, .returnKey)
+
+    session.begin(); session.selected()
+    let panelEditor = ShotEditorView(image: image, size: CGSize(width: 720, height: 300), scale: 1, state: ShotState(selection: CGRect(x: 50, y: 150, width: 620, height: 100)))
+    panelEditor.onFinish = { _ = session.finish(reason: $0) }
+    let panel = try require(panelEditor.subviews.first { $0 is NSVisualEffectView })
+    let thin = try require(panel.subviews.compactMap { $0 as? NSSegmentedControl }.first)
+    let swatch = try require(panel.subviews.compactMap { $0 as? NSButton }.first { $0.action == NSSelectorFromString("chooseColor:") })
+    check(!thin.isEnabled && !swatch.isEnabled)
+    let thinPoint = panel.convert(CGPoint(x: thin.frame.minX + 34, y: thin.frame.midY), to: panelEditor)
+    let swatchPoint = panel.convert(CGPoint(x: swatch.frame.midX, y: swatch.frame.midY), to: panelEditor)
+    let gapPoint = panel.convert(CGPoint(x: 4, y: 48), to: panelEditor)
+    for point in [thinPoint, swatchPoint, gapPoint] {
+        check(!panelEditor.state.selection.contains(point))
+        let hit = try require(panelEditor.hitTest(point))
+        check(hit === panel || hit.isDescendant(of: panel))
+        let down = try require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        hit.mouseDown(with: down)
+        check(session.isOpen, "a click on the screenshot panel never closes the screenshot")
+    }
+    _ = session.finish(reason: .escape)
 }
