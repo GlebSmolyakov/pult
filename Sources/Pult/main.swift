@@ -21,18 +21,21 @@ if CommandLine.arguments.dropFirst().contains("--render-frames") {
         exit(1)
     }
 }
-if CommandLine.arguments.contains("--login-maintenance") {
+if CommandLine.arguments.contains("--login-maintenance") || CommandLine.arguments.contains("--login-refresh") {
     var finished = false
-    var succeeded = false
+    var code: Int32 = 1
     MainActor.assumeIsolated {
-        LoginLaunchController.shared.performPendingChange { result in
-            succeeded = result
+        let controller = LoginLaunchController.shared
+        let completion: (Bool) -> Void = { result in
+            code = LoginMaintenanceExit.code(succeeded: result, agentEnabled: controller.isAgentEnabled)
             finished = true
         }
+        if CommandLine.arguments.contains("--login-refresh") { controller.refreshAgentRegistration(completion: completion) }
+        else { controller.performPendingChange(completion: completion) }
     }
     let deadline = Date().addingTimeInterval(20)
     while !finished && Date() < deadline { _ = RunLoop.main.run(mode: .default, before: deadline) }
-    exit(succeeded ? 0 : 1)
+    exit(code)
 }
 let lease: SingleInstanceLease?
 do {

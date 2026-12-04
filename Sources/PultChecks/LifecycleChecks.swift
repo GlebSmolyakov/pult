@@ -9,9 +9,11 @@ import PultUpdates
     var onRegister: () -> Void = {}
     var onUnregister: () -> Void = {}
     var failRegister = false
+    var failUnregister = false
     var deferUnregister = false
     var finishUnregister: (() -> Void)?
     func unregisterForRefresh(_ completion: @escaping (Error?) -> Void) {
+        guard !failUnregister else { completion(NSError(domain: "LoginServiceSpy", code: 2)); return }
         let finish = { self.unregister(); completion(nil) }
         if deferUnregister { finishUnregister = finish } else { finish() }
     }
@@ -28,6 +30,8 @@ import PultUpdates
     try loginRevisionChecks()
     try loginRegistrationRaceChecks()
     try loginRecoveryChecks()
+    try loginAgentRefreshChecks()
+    loginAgentRecoveryChecks()
     try installScriptChecks()
     let suite = "local.pult.checks.login.\(UUID().uuidString)"
     let defaults = try require(UserDefaults(suiteName: suite))
@@ -149,6 +153,132 @@ import PultUpdates
     check(LaunchAgentRestart.kickstart(host: host, run: { args in
         args[0] == "print" ? (0, "program = /Applications/Pult.app/Contents/MacOS/Pult") : (1, "denied")
     }) == .failed, "kickstart failure is distinct from an absent agent")
+}
+
+@MainActor private func loginAgentRefreshChecks() throws {
+    let suite = "local.pult.checks.login-refresh.\(UUID().uuidString)"
+    let defaults = try require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let agent = LoginServiceSpy()
+    let legacy = LoginServiceSpy()
+    let time = Date(timeIntervalSince1970: 2000)
+    var events: [String] = []
+    agent.onUnregister = { events.append("unregister") }
+    agent.onRegister = {
+        events.append("register")
+        expectEqual(defaults.object(forKey: "loginLaunchAwaitingManagedProcess") as? Date, time)
+    }
+    let make = { managed in LoginLaunchController(defaults: defaults, agent: agent, legacy: legacy, isManagedProcess: managed, revision: "new", now: { time }) }
+    make(true).refreshAgentRegistration { check(!$0) }
+    defaults.set(false, forKey: LoginLaunchController.choiceKey)
+    make(false).refreshAgentRegistration { check(!$0) }
+    check(events.isEmpty && defaults.object(forKey: "loginLaunchAwaitingManagedProcess") == nil, "managed process and explicit opt-out cannot refresh")
+    defaults.removeObject(forKey: LoginLaunchController.choiceKey)
+    for status in [SMAppService.Status.enabled, .notRegistered, .notFound, .requiresApproval] {
+        events.removeAll()
+        agent.status = status
+        defaults.set("old", forKey: LoginLaunchController.revisionKey)
+        defaults.removeObject(forKey: "loginLaunchAwaitingManagedProcess")
+        agent.deferUnregister = status == .enabled
+        var result: Bool?
+        let controller = make(false)
+        controller.refreshAgentRegistration { result = $0 }
+        if status == .enabled {
+            check(events.isEmpty && result == nil, "refresh waits for asynchronous unregister completion")
+            agent.finishUnregister?()
+        }
+        check(result == true && controller.isAgentEnabled)
+        expectEqual(events, status == .enabled ? ["unregister", "register"] : ["register"])
+        expectEqual(defaults.string(forKey: LoginLaunchController.revisionKey), "new")
+    }
+    agent.deferUnregister = false
+    agent.status = .enabled
+    events.removeAll()
+    defaults.set("new", forKey: LoginLaunchController.revisionKey)
+    var sameRevisionResult: Bool?
+    make(false).refreshAgentRegistration { sameRevisionResult = $0 }
+    check(sameRevisionResult == true, "refresh succeeds even when the registered revision matches")
+    expectEqual(events, ["unregister", "register"])
+    agent.failUnregister = true
+    events.removeAll()
+    var unregisterFailureResult: Bool?
+    make(false).refreshAgentRegistration { unregisterFailureResult = $0 }
+    check(unregisterFailureResult == false, "unregister failure fails refresh")
+    check(events.isEmpty && agent.status == .enabled, "unregister failure prevents register")
+    agent.failUnregister = false
+    agent.status = .enabled
+    agent.failRegister = true
+    events.removeAll()
+    defaults.set("old", forKey: LoginLaunchController.revisionKey)
+    make(false).refreshAgentRegistration { check(!$0) }
+    expectEqual(events, ["unregister", "register"])
+    expectEqual(defaults.string(forKey: LoginLaunchController.revisionKey), "old")
+    agent.failRegister = false
+    agent.onRegister = { agent.status = .requiresApproval }
+    let approval = make(false)
+    var approvalResult: Bool?
+    approval.refreshAgentRegistration { succeeded in
+        approvalResult = succeeded
+        expectEqual(LoginMaintenanceExit.code(succeeded: succeeded, agentEnabled: approval.isAgentEnabled), Int32(2))
+    }
+    check(approvalResult == true, "successful registration requiring approval is successful maintenance")
+    check(approval.isEnabled && !approval.isAgentEnabled, "approval is not an enabled agent")
+    for succeeded in [false, true] {
+        for enabled in [false, true] {
+            expectEqual(LoginMaintenanceExit.code(succeeded: succeeded, agentEnabled: enabled), succeeded ? (enabled ? Int32(0) : 2) : 1)
+        }
+    }
+}
+
+@MainActor private func loginAgentRecoveryChecks() {
+    for maintenanceCode: Int32 in [0, 1, 2] {
+        for firstRunning in [false, true] {
+            for refreshCode: Int32 in [0, 1, 2] {
+                for secondRunning in [false, true] {
+                    var events: [String] = []
+                    var waits: [TimeInterval] = []
+                    var pending: ((Bool) -> Void)?
+                    var replies: [Bool] = []
+                    let recovery = LoginAgentRecovery(wait: { timeout, reply in
+                        waits.append(timeout)
+                        events.append("wait")
+                        if waits.count == 1 { pending = reply }
+                        else { reply(secondRunning) }
+                    }, refresh: { reply in events.append("refresh"); reply(refreshCode) }, open: { reply in
+                        events.append("open")
+                        reply(false)
+                    })
+                    recovery.start(maintenanceExitCode: maintenanceCode) { replies.append($0) }
+                    recovery.start(maintenanceExitCode: maintenanceCode) { _ in check(false, "second start cannot begin another sequence") }
+                    if maintenanceCode == 0 {
+                        expectEqual(events, ["wait"])
+                        check(replies.isEmpty)
+                        pending?(firstRunning)
+                        if firstRunning {
+                            expectEqual(events, ["wait"])
+                            expectEqual(waits, [15])
+                            expectEqual(replies, [true])
+                        } else if refreshCode == 0 {
+                            expectEqual(events, secondRunning ? ["wait", "refresh", "wait"] : ["wait", "refresh", "wait", "open"])
+                            expectEqual(waits, [15, 10])
+                            expectEqual(replies, [secondRunning])
+                        } else {
+                            expectEqual(events, ["wait", "refresh", "open"])
+                            expectEqual(waits, [15])
+                            expectEqual(replies, [false])
+                        }
+                    } else {
+                        expectEqual(events, ["open"])
+                        check(waits.isEmpty, "failed maintenance and approval must open without waiting")
+                        expectEqual(replies, [false])
+                    }
+                    let completedEvents = events
+                    recovery.start(maintenanceExitCode: 0) { _ in check(false) }
+                    expectEqual(events, completedEvents)
+                }
+            }
+        }
+    }
 }
 
 @MainActor private func modalShutdownChecks() throws {

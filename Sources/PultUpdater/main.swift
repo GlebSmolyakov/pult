@@ -31,10 +31,11 @@ import OSLog
         self.launchHost(useAgent: true, failed: failed, completion: completion)
     }, exit: { [weak self] in self?.finish() })
     private var recovery: LaunchAgentRecovery?
-    private var maintenanceSucceeded = false
+    private var loginRecovery: LoginAgentRecovery?
+    private var maintenanceExitCode: Int32 = 1
     private lazy var loginRestart = UpdateInstallationResult(launch: { [weak self] _, completion in
         guard let self else { completion(false); return }
-        self.launchHost(useAgent: self.maintenanceSucceeded, failed: false, completion: completion)
+        self.recoverLoginHost(completion: completion)
     }, exit: { [weak self] in self?.finish() })
     private var cancellationFoundNoInstaller = false
     private let logger = Logger(subsystem: "local.pult.updater", category: "updates")
@@ -124,28 +125,46 @@ import OSLog
     }
 
     private func refreshLoginRegistration() {
+        runLoginMaintenance(argument: "--login-maintenance") { code in
+            if code == 1 { self.logger.error("Login registration maintenance failed") }
+            self.maintenanceExitCode = code
+            self.loginRestart.complete(installedExpectedVersion: true)
+        }
+    }
+
+    private func runLoginMaintenance(argument: String, completion: @escaping (Int32) -> Void) {
         let executable = host.bundleURL.appendingPathComponent("Contents/MacOS/Pult")
         Task {
-            let succeeded = await Task.detached {
+            let code = await Task.detached { () -> Int32 in
                 let process = Process()
                 process.executableURL = executable
-                process.arguments = ["--login-maintenance"]
+                process.arguments = [argument]
                 var environment = ProcessInfo.processInfo.environment
                 environment.removeValue(forKey: "PULT_LAUNCH_AGENT")
                 process.environment = environment
                 let ended = DispatchSemaphore(value: 0)
                 process.terminationHandler = { _ in ended.signal() }
-                do { try process.run() } catch { return false }
+                do { try process.run() } catch { return 1 }
                 guard ended.wait(timeout: .now() + 25) == .success else {
                     if process.isRunning { process.terminate() }
-                    return false
+                    return 1
                 }
-                return process.terminationStatus == 0
+                return process.terminationStatus
             }.value
-            if !succeeded { self.logger.error("Login registration maintenance failed") }
-            self.maintenanceSucceeded = succeeded
-            self.loginRestart.complete(installedExpectedVersion: true)
+            completion(code)
         }
+    }
+
+    private func recoverLoginHost(completion: @escaping (Bool) -> Void) {
+        let recovery = LoginAgentRecovery(wait: { timeout, completion in
+            self.waitForHost(deadline: ProcessInfo.processInfo.systemUptime + timeout, completion: completion)
+        }, refresh: { completion in
+            self.runLoginMaintenance(argument: "--login-refresh", completion: completion)
+        }, open: { completion in
+            self.openHost(failed: false, completion: completion)
+        })
+        loginRecovery = recovery
+        recovery.start(maintenanceExitCode: maintenanceExitCode, completion: completion)
     }
 
     private func launchHost(useAgent: Bool, failed: Bool, completion: @escaping (Bool) -> Void) {

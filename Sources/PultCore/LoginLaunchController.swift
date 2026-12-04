@@ -46,6 +46,7 @@ extension SMAppService: LoginLaunchService {
     private var pendingChange: Bool?
     private var changing = false
     private let isManagedProcess: Bool
+    public var isAgentEnabled: Bool { agent.status == .enabled }
     public var isEnabled: Bool { agent.status == .enabled || agent.status == .requiresApproval }
     public var statusText: String {
         if pendingChange != nil { return "Закройте окна Хомяка и завершите снимок для изменения запуска." }
@@ -168,6 +169,16 @@ extension SMAppService: LoginLaunchService {
                 self.clearDeferredChoice(enabled)
                 if !enabled { self.defaults.removeObject(forKey: "loginLaunchAwaitingManagedProcess") }
             }
+            self.defaults.synchronize()
+            completion(!self.failure)
+        }
+    }
+
+    public func refreshAgentRegistration(completion: @escaping (Bool) -> Void) {
+        guard !isManagedProcess, defaults.object(forKey: Self.choiceKey) as? Bool != false else { completion(false); return }
+        defaults.set(now(), forKey: Self.awaitingKey)
+        defaults.synchronize()
+        apply(true, forceRefresh: true) {
             self.defaults.synchronize()
             completion(!self.failure)
         }
