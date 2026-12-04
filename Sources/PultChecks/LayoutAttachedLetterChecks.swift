@@ -9,7 +9,7 @@ func layoutAttachedLetterChecks() throws {
         try fixture.type(text)
         return fixture.text
     }
-    for text in ["a/b ", "A/B ", "a-b ", "a/b test ", "x/b,"] {
+    for text in ["a/b ", "A/B ", "a-b ", "a/b test ", "x/b,", "2/b ", "v2/b "] {
         expectEqual(try typed(text, in: .english), text)
     }
     expectEqual(try typed("b ", in: .english), "и ")
